@@ -283,6 +283,7 @@ struct EngineSpec {
 
 struct Telemetry {
     double rpm = 0, throttle = 0, pedal = 0, brake = 0, clutch = 1, map = 1, boost = 0, kmh = 0, kw = 0, nm = 0, slip = 0, g = 0;
+    double gMax = 0, gMin = 0;           // the peaks since the car last pulled away
     int  gear = 0;
     bool running = false, starting = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
     bool automatic = false, tcOn = true;
@@ -351,7 +352,7 @@ public:
         t.starting = ignition && (starter > 0 || rpm() < spec.idle * 0.35);
         t.running = ignition && !t.starting; t.limiter = limiting;
         t.shifting = shifting; t.clutchSlip = gear > 0 && !shifting && !locked && pedal > 0.03 && ignition;
-        t.slip = slip; t.g = accel / 9.81; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
+        t.slip = slip; t.g = accel / 9.81; t.gMax = gMax; t.gMin = gMin; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
         return t;
     }
     double rpm() const { return omega * 60 / (2 * PI); }
@@ -460,7 +461,8 @@ private:
     double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
-    bool   tcOn = true;
+    double gMax = 0, gMin = 0;
+    bool   tcOn = true, parked = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
     double phTurbo = 0, phBlower = 0, phGear = 0, phTooth = 0, phProp = 0;
     OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
@@ -1170,6 +1172,9 @@ private:
         if (wheel < 0) wheel = 0;
         if (vel < 0) vel = 0;
         accel += ((vel - before) / DT - accel) * DT * 12;                  // smoothed for the g-meter
+        if (vel < 0.3) parked = true;
+        else if (parked) { parked = false; gMax = gMin = 0; }              // every run gets its own peaks
+        gMax = std::max(gMax, accel / 9.81); gMin = std::min(gMin, accel / 9.81);
     }
 
     // ---- valve train, block, starter, gears -----------------------------------------------
@@ -2328,12 +2333,15 @@ static std::string bar(double x, int width, double redFrom = 2) {
 }
 
 // Fills from the middle: right when speeding up, left when braking. Full scale is 1.6 g.
-static std::string gMeter(double g, int width) {
-    const int mid = width / 2, n = static_cast<int>(std::lround(clampd(g / 1.6, -1, 1) * mid));
+// A mark on each side stays at the peak.
+static std::string gMeter(double g, double most, double least, int width) {
+    const int mid = width / 2;
+    auto cells = [&](double v) { return static_cast<int>(std::lround(clampd(v / 1.6, -1, 1) * mid)); };
+    const int n = cells(g), hi = cells(most), lo = cells(least);
     std::string s;
     for (int i = 0; i < width; ++i) {
         s += i >= mid && i < mid + n ? "\x1b[48;5;78m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
-        s += i == mid ? "\u258F" : " ";
+        s += hi > 0 && i == mid + hi - 1 ? "\u2590" : (lo < 0 && i == mid + lo ? "\u258C" : (i == mid ? "\u258F" : " "));
     }
     return s + "\x1b[0m";
 }
@@ -2507,7 +2515,9 @@ static int runInteractive() {
         put(line + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
             (T < limitUntil ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
         std::snprintf(line, sizeof line, "  %+6.2f g    ", std::fabs(t.g) < 0.005 ? 0.0 : t.g);
-        put(line + gMeter(t.g, 54));
+        o += line + gMeter(t.g, t.gMax, t.gMin, 54);
+        auto peak = [&](double v) { if (std::fabs(v) < 0.005) return std::string(5, ' '); std::snprintf(line, sizeof line, "%+5.2f", v); return std::string(line); };
+        put("\x1b[38;5;214m" + peak(t.gMin) + " \x1b[38;5;78m" + peak(t.gMax) + "\x1b[0m");
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
