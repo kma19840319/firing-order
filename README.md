@@ -34,7 +34,7 @@ Get your system's file from the [latest release](https://github.com/Meenic/firin
 
 **Stalling** is off by default. Press `L` to turn it on: in a manual gearbox, releasing the clutch at idle with no gas then stalls the engine. Hold the clutch or shift to neutral, and press `E` to restart. Auto-drive and the automatic gearbox keep slipping the clutch so they do not stall.
 
-**The g-meter** fills to the right when the car speeds up and to the left when it brakes. The marks and the two numbers beside it are the peaks, for braking and for speeding up. They clear when you pull away from a standstill.
+**The g-meter** fills blue to the right when the car speeds up and amber to the left when it brakes. The marks and the two numbers beside it are the peaks, for braking and for speeding up. They clear when you pull away from a standstill.
 
 **On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty or foot. WezTerm can too, once you set [`config.enable_kitty_keyboard = true`](https://wezterm.org/config/lua/config/enable_kitty_keyboard.html). Others work, but the pedals are less precise and you can't hold two at once, so there is no launch control.
 

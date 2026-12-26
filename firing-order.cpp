@@ -2340,7 +2340,7 @@ static std::string gMeter(double g, double most, double least, int width) {
     const int n = cells(g), hi = cells(most), lo = cells(least);
     std::string s;
     for (int i = 0; i < width; ++i) {
-        s += i >= mid && i < mid + n ? "\x1b[48;5;78m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
+        s += i >= mid && i < mid + n ? "\x1b[48;5;33m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
         s += hi > 0 && i == mid + hi - 1 ? "\u2590" : (lo < 0 && i == mid + lo ? "\u258C" : (i == mid ? "\u258F" : " "));
     }
     return s + "\x1b[0m";
@@ -2517,7 +2517,7 @@ static int runInteractive() {
         std::snprintf(line, sizeof line, "  %+6.2f g    ", std::fabs(t.g) < 0.005 ? 0.0 : t.g);
         o += line + gMeter(t.g, t.gMax, t.gMin, 54);
         auto peak = [&](double v) { if (std::fabs(v) < 0.005) return std::string(5, ' '); std::snprintf(line, sizeof line, "%+5.2f", v); return std::string(line); };
-        put("\x1b[38;5;214m" + peak(t.gMin) + " \x1b[38;5;78m" + peak(t.gMax) + "\x1b[0m");
+        put("\x1b[38;5;214m" + peak(t.gMin) + " \x1b[38;5;33m" + peak(t.gMax) + "\x1b[0m");
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
