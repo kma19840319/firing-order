@@ -2704,11 +2704,11 @@ WEB(render) const float* webRender() {
     webFade = to;
     return out;
 }
-// rpm, km/h, gear and whether the engine runs
+// rpm, km/h, gear, whether the engine runs, and how far the gas is down
 WEB(state) const double* webState() {
-    static double out[4];
+    static double out[5];
     const Telemetry t = webEngine ? webEngine->telemetry() : Telemetry();
-    out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting;
+    out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting; out[4] = t.pedal;
     return out;
 }
 #endif  // FIRING_ORDER_WEB

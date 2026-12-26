@@ -14,6 +14,7 @@
   .row { display: flex; gap: .75rem; margin: .75rem 0; }
   .pedal { height: 8rem; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #start { background: #005faf; }
+  #trace { font-size: .75rem; color: #888; }
   #dials { font-size: 1.25rem; min-height: 1.5em; white-space: pre-wrap; }
 </style>
 </head>
@@ -31,6 +32,7 @@
   <button id="ignition">Ignition (E)</button>
   <button id="drive">Auto-drive (A)</button>
 </div>
+<p id="trace"></p>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -76,9 +78,11 @@ async function start() {
     await context.audioWorklet.addModule('sound.js');
     node = new AudioWorkletNode(context, 'firing-order', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { bytes } });
     node.onprocessorerror = () => fail('the audio thread stopped');
-    node.port.onmessage = ({ data: [rpm, kmh, gear, running] }) => {
+    const safari = navigator.userAgent.match(/Version\/\S+/) ?? '';
+    node.port.onmessage = ({ data: [rpm, kmh, gear, running, engineGas, audioGas] }) => {
       $('dials').textContent = `${rpm.toFixed().padStart(5)} rpm  ${kmh.toFixed().padStart(3)} km/h  gear ${gear || 'N'}`;
       $('ignition').classList.toggle('on', running);
+      $('trace').textContent = `gas: page ${pedals.gas}, audio ${audioGas}, engine ${engineGas.toFixed(2)}  ${safari}`;      // to find why an iPhone ignored the gas
     };
     node.connect(context.destination);
     choose();
@@ -93,7 +97,7 @@ function press(pedal, down) {
   if (!node) return;
   $(pedal).classList.toggle('on', down);
   if (down && driving) drive();
-  send('pedals', pedals.gas, pedals.brake);
+  node.parameters.get(pedal).value = pedals[pedal];      // not a message: an iPhone ignored those
 }
 function drive() {
   if (!node) return;
