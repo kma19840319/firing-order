@@ -112,6 +112,17 @@ CMake puts the program in `build/`, or in `build\Release\` with Visual Studio. T
 
 Keep optimisation on. An unoptimised build may be too slow for live sound. `./firing-order --test` checks every engine on your computer.
 
+### In a browser
+
+There is a first test page for the browser version. It needs [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) to build, and any local web server to open it:
+
+```sh
+em++ -O2 -std=c++17 firing-order.cpp -o web/firing-order.wasm -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH
+python3 -m http.server -d web
+```
+
+Then open <http://localhost:8000>, press Start and hold `W`.
+
 ## Add your own engine
 
 Copy an entry in `makeEngines()` in `firing-order.cpp` and change the numbers: firing order, displacement, pipe lengths, redline and so on. Loudness sets itself.

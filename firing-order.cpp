@@ -21,6 +21,7 @@
 //    macOS     clang++ -O2 -std=c++17 firing-order.cpp -o firing-order -framework AudioToolbox
 //    Windows   cl /O2 /std:c++17 /EHsc /utf-8 firing-order.cpp           (Visual Studio)
 //              g++ -O2 -std=c++17 firing-order.cpp -o firing-order.exe -static -lwinmm   (MinGW)
+//    Browser   see "In a browser" in README.md
 //    (always build with optimisation on; a debug build may be too slow for live audio)
 //
 //  RUN
@@ -34,6 +35,10 @@
 //  ADD YOUR OWN ENGINE: see makeEngines(), section 5. Loudness is set automatically.
 // =============================================================================
 
+#if defined(__wasm__) && !defined(FIRING_ORDER_NO_APP)
+  #define FIRING_ORDER_WEB               // the browser version, see section 13
+  #define FIRING_ORDER_NO_APP
+#endif
 // Define FIRING_ORDER_NO_APP to include the simulation in another program: no audio output, screen, keys or main().
 // Call flushDenormals() once on its audio thread, or engines that are switched off use 2 to 3 times more CPU.
 #ifndef FIRING_ORDER_NO_APP
@@ -299,6 +304,10 @@ public:
         build();
         if (calibrate) calibrateLevels();
     }
+    // Setting the levels is the slow part. With levels() from an earlier engine of the same kind, this skips it.
+    struct Levels { double exhaust = 1, intake = 1, mech = 1; };
+    Engine(const EngineSpec& s, const Levels& l) : Engine(s, false) { gEx = l.exhaust; gIn = l.intake; gMech = l.mech; }
+    Levels levels() const { return {gEx, gIn, gMech}; }
 
     // ---- controls ------------------------------------------------------------
     // The pedals are targets: a foot needs a moment to travel, see pedals().
@@ -356,6 +365,7 @@ public:
         return t;
     }
     double rpm() const { return omega * 60 / (2 * PI); }
+    bool   asleep() const { return !ignition && still <= 0 && vel < 0.1 && coolT <= 0; }     // off, silent and standing: no need to simulate it
 
     double road = 0;             // tyres and wind, a fifth microphone signal written by step()
     bool   inCabin = false;      // set by the microphone: inside a car the hiss stays steady at any load
@@ -2642,3 +2652,63 @@ int main(int argc, char** argv) {
     return usage(cmd == "--help" || cmd == "-h" ? 0 : 1);
 }
 #endif  // FIRING_ORDER_NO_APP
+
+#ifdef FIRING_ORDER_WEB
+// =============================================================================
+//  13. THE BROWSER: what the page in web/ can call
+// =============================================================================
+
+#define WEB(name) extern "C" __attribute__((export_name(#name)))
+constexpr int WEB_BLOCK = 128;                                       // frames a browser asks for at a time
+
+static const std::vector<EngineSpec> webSpecs = makeEngines();
+static Studio webStudio;
+static AutoDriver webDriver;
+static std::unique_ptr<Engine> webEngine, webNext;
+static double webGas = 0, webBrake = 0, webFade = 0;
+static bool webAuto = false;
+
+WEB(count) int webCount()              { return static_cast<int>(webSpecs.size()); }
+WEB(name)  const char* webName(int i)  { return webSpecs[i].name.c_str(); }
+WEB(blurb) const char* webBlurb(int i) { return webSpecs[i].blurb.c_str(); }
+
+// Takes a moment, so not on the audio thread. pick() needs the result.
+WEB(levels) const double* webLevels(int i) {
+    static double out[3];
+    const Engine::Levels l = Engine(webSpecs[i]).levels();
+    out[0] = l.exhaust; out[1] = l.intake; out[2] = l.mech;
+    return out;
+}
+WEB(pick) void webPick(int i, double exhaust, double intake, double mech) {
+    webNext = std::make_unique<Engine>(webSpecs[i], Engine::Levels{exhaust, intake, mech});
+    webNext->setCold(0); webNext->start();
+}
+WEB(pedals)   void webPedals(double gas, double brake) { webGas = gas; webBrake = brake; }
+WEB(ignition) void webIgnition()                       { if (webEngine) webEngine->toggleIgnition(); }
+WEB(drive)    void webDrive(int on) {
+    webAuto = on; webDriver.reset();
+    if (webEngine && !on) webEngine->neutral();
+}
+
+// The next 128 stereo frames. A new engine waits until the old one has faded out.
+WEB(render) const float* webRender() {
+    static float out[WEB_BLOCK * 2];
+    if (webNext && webFade <= 0) { webEngine = std::move(webNext); webDriver.reset(); }
+    const double to = clampd(webFade + (webNext ? -0.25 : 0.03), 0, 1);
+    if (!webEngine || webEngine->asleep()) std::fill(out, out + WEB_BLOCK * 2, 0.0f);
+    else {
+        if (webAuto) webDriver.drive(*webEngine, WEB_BLOCK / static_cast<double>(RATE));
+        else { webEngine->setThrottle(webGas); webEngine->setBrake(webBrake); webEngine->setAutomatic(true); }
+        webStudio.render(*webEngine, out, WEB_BLOCK, webFade, to);
+    }
+    webFade = to;
+    return out;
+}
+// rpm, km/h, gear and whether the engine runs
+WEB(state) const double* webState() {
+    static double out[4];
+    const Telemetry t = webEngine ? webEngine->telemetry() : Telemetry();
+    out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting;
+    return out;
+}
+#endif  // FIRING_ORDER_WEB

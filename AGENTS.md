@@ -9,8 +9,8 @@ Read [README.md](README.md) for what it does and how to build it, and
 
 ## Keep it simple
 
-- All the code is in `firing-order.cpp`, split into 12 numbered sections. New
-  code goes in the section it belongs to.
+- All the code is in `firing-order.cpp`, split into 13 numbered sections. New
+  code goes in the section it belongs to. The web page is in `web/`.
 - No third-party libraries and no audio samples. That is the point of the project.
 - It has to build and run on Windows, Linux and macOS.
 - The dashboard fits in 80 x 24 and has room for 30 engines. A 31st needs pages.

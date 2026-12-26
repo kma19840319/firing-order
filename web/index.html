@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firing Order</title>
+<style>
+  :root { color-scheme: dark; }
+  body { max-width: 34rem; margin: 0 auto; padding: 1rem; background: #111; color: #ddd; font: 1rem/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 1.25rem; }
+  select, button { width: 100%; padding: .75rem; border: 1px solid #555; border-radius: .4rem; background: #222; color: inherit; font: inherit; }
+  button:disabled { opacity: .5; }
+  button.on { background: #005faf; }
+  .row { display: flex; gap: .75rem; margin: .75rem 0; }
+  .pedal { height: 8rem; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #dials { font-size: 1.25rem; min-height: 1.5em; white-space: pre; }
+</style>
+</head>
+<body>
+<h1>Firing Order</h1>
+<select id="engine" aria-label="Engine" disabled></select>
+<p id="blurb">Loading…</p>
+<button id="start" disabled>Start</button>
+<p id="dials"></p>
+<div class="row">
+  <button id="brake" class="pedal">Brake (S)</button>
+  <button id="gas" class="pedal">Gas (W)</button>
+</div>
+<div class="row">
+  <button id="ignition">Ignition (E)</button>
+  <button id="drive">Auto-drive (A)</button>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const pedals = { gas: 0, brake: 0 };
+let bytes, engines, context, node, driving = false;
+
+const send = (...call) => node?.port.postMessage(call);
+const fail = error => { $('blurb').textContent = `This did not work: ${error.message ?? error}`; };
+
+// ---- engines: the worker sets the levels, then the audio thread takes over
+const worker = new Worker('levels.js');
+worker.onerror = fail;
+worker.onmessage = ({ data }) => {
+  if (data.pick) return send('pick', ...data.pick);
+  engines = data.engines;
+  $('engine').append(...engines.map((e, i) => new Option(`${i + 1}  ${e.name}`, i)));
+  $('engine').disabled = $('start').disabled = false;
+  choose();
+};
+function choose() {
+  const i = Number($('engine').value);
+  $('blurb').textContent = engines[i].blurb;
+  if (node) worker.postMessage(i);
+}
+$('engine').onchange = choose;
+
+fetch('firing-order.wasm').then(async file => {
+  if (!file.ok) throw Error('firing-order.wasm is missing. Build it first, see the README.');
+  bytes = await file.arrayBuffer();
+  worker.postMessage(bytes);
+}).catch(fail);
+
+// ---- sound: a browser only allows it after a click or tap
+$('start').onclick = async () => {
+  try {
+    if (context) return await context.resume();
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';      // iPhone: play with the silent switch on
+    context = new AudioContext({ sampleRate: 48000 });                         // the only rate the simulation runs at
+    context.onstatechange = () => { $('start').hidden = context.state === 'running'; };
+    context.resume();
+    await context.audioWorklet.addModule('sound.js');
+    node = new AudioWorkletNode(context, 'firing-order', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { bytes } });
+    node.onprocessorerror = () => fail('the audio thread stopped');
+    node.port.onmessage = ({ data: [rpm, kmh, gear, running] }) => {
+      $('dials').textContent = `${rpm.toFixed().padStart(5)} rpm  ${kmh.toFixed().padStart(3)} km/h  gear ${gear || 'N'}`;
+      $('ignition').classList.toggle('on', running);
+    };
+    node.connect(context.destination);
+    choose();
+  } catch (error) { fail(error); }
+};
+
+// ---- pedals and keys
+function press(pedal, down) {
+  pedals[pedal] = down ? 1 : 0;
+  $(pedal).classList.toggle('on', down);
+  if (down && driving) drive();
+  send('pedals', pedals.gas, pedals.brake);
+}
+function drive() {
+  driving = !driving;
+  $('drive').classList.toggle('on', driving);
+  send('drive', driving ? 1 : 0);
+}
+for (const pedal of ['gas', 'brake']) {
+  $(pedal).onpointerdown = event => { $(pedal).setPointerCapture(event.pointerId); press(pedal, true); };
+  $(pedal).onpointerup = $(pedal).onpointercancel = () => press(pedal, false);
+  $(pedal).oncontextmenu = event => event.preventDefault();
+}
+$('ignition').onclick = () => send('ignition');
+$('drive').onclick = drive;
+
+const pedalKeys = { KeyW: 'gas', ArrowUp: 'gas', KeyS: 'brake', ArrowDown: 'brake' };
+onkeydown = event => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target === $('engine') && event.code.startsWith('Arrow')) return;      // these choose an engine
+  const pedal = pedalKeys[event.code];
+  if (!pedal && event.code !== 'KeyE' && event.code !== 'KeyA') return;
+  event.preventDefault();
+  if (event.repeat) return;
+  if (pedal) press(pedal, true);
+  else if (event.code === 'KeyE') send('ignition');
+  else drive();
+};
+onkeyup = event => { if (pedalKeys[event.code]) press(pedalKeys[event.code], false); };
+onblur = () => { press('gas', false); press('brake', false); };
+</script>
+</body>
+</html>
