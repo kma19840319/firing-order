@@ -1,7 +1,7 @@
 // The audio thread: runs the simulation and hands its samples to the browser.
 const anyImport = new Proxy({}, { get: () => new Proxy({}, { get: () => () => 0 }) });     // the simulation needs nothing from outside
 
-const readings = ['rpm', 'kmh', 'gear', 'running', 'gas', 'brake', 'g', 'gMost', 'gLeast', 'pressure', 'turbo', 'torque', 'power', 'warning'];
+const readings = ['rpm', 'kmh', 'gear', 'running', 'gas', 'brake', 'g', 'gMost', 'gLeast', 'pressure', 'turbo', 'torque', 'power', 'warning', 'burner'];
 
 class FiringOrder extends AudioWorkletProcessor {
   static get parameterDescriptors() {

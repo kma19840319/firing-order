@@ -1845,7 +1845,7 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 1.10; s.pedalTime = 0.12;         // racing slicks
     });
 
-    add("F-16 Jet", "F110 fighter engine: hold full gas for the afterburner", [](EngineSpec& s) {
+    add("F-16 F110-GE-129", "Fighter jet, 129 kN: hold full gas for the afterburner", [](EngineSpec& s) {
         // Speeds, thrust and airflow: NASA TM 104326. Blade tones: measured in a recording of a test run.
         s.kind = Kind::Jet; s.idle = 3300; s.redline = 8215;
         s.jet.coreRpm = 14710; s.jet.coreIdle = 0.71; s.jet.thrust = 75.6; s.jet.burnerThrust = 129; s.jet.airflow = 122.5; s.jet.nozzle = 0.60;
@@ -1859,8 +1859,8 @@ static std::vector<EngineSpec> makeEngines() {
         s.pedalTime = 0.5;
     });
 
-    add("GE90 Turbofan", "Boeing 777 engine, 3.25 m fan, 514 kN", [](EngineSpec& s) {
-        // GE90-115B. Speeds and thrust: EASA type certificate. The blade tone and the rasp: measured in a recording of a takeoff.
+    add("B777 GE90-115B", "Boeing 777 turbofan, 3.25 m fan, 514 kN", [](EngineSpec& s) {
+        // Speeds and thrust: EASA type certificate. The blade tone and the rasp: measured in a recording of a takeoff.
         s.kind = Kind::Jet; s.idle = 520; s.redline = 2355;
         s.jet.coreRpm = 10300; s.jet.coreIdle = 0.60; s.jet.thrust = 514; s.jet.airflow = 1522; s.jet.nozzle = 1.3;
         s.jet.spool = 7; s.jet.starts = 12; s.jet.coast = 9;
@@ -2813,13 +2813,14 @@ WEB(name)  const char* webName(int i)  { return webSpecs[i].name.c_str(); }
 WEB(blurb) const char* webBlurb(int i) { return webSpecs[i].blurb.c_str(); }
 
 // What the gauges go up to: redline, km/h, boost in bar, turbo rpm, Nm, kW.
-// For a jet engine: fan rpm, 0, 0, core rpm, kN, 0.
+// For a jet engine: fan rpm, 0, 0, core rpm, kN, 0, and the kN from where the afterburner helps (0 = has none).
 WEB(limits) const double* webLimits(int i) {
-    static double out[6];
+    static double out[7];
     const EngineSpec& s = webSpecs[i]; const Engine e(s, Engine::Levels{1, 1, 1});
     out[0] = s.redline; out[1] = s.vmax; out[2] = s.boostBar; out[3] = s.blown == Blown::Turbo ? e.turboSpeed(1) * 60 : 0;
     out[4] = e.ratedTorque(); out[5] = e.ratedTorque() * s.redline * PI / 30 / 1000;
     if (s.isJet()) { out[1] = out[5] = 0; out[3] = s.jet.coreRpm; out[4] = std::max(s.jet.thrust, s.jet.burnerThrust); }
+    out[6] = s.isJet() && s.jet.burnerThrust > 0 ? s.jet.thrust : 0;
     return out;
 }
 
@@ -2858,14 +2859,15 @@ WEB(render) const float* webRender() {
 }
 // Everything the gauges show, in the order that web/sound.js lists.
 WEB(state) const double* webState() {
-    static double out[14];
+    static double out[15];
     const Telemetry t = webEngine ? webEngine->telemetry() : Telemetry();
     out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting; out[4] = t.pedal; out[5] = t.brake;
     out[6] = t.g; out[7] = t.gMax; out[8] = t.gMin; out[9] = (webMap - 1) * PATM / 1e5;
     out[10] = webEngine ? webEngine->turboSpeed() * 60 * std::min(1.0, t.rpm / 300) : 0;      // at rest when the engine is
     out[11] = t.nm; out[12] = t.kw;
     const bool slips = std::fabs(t.slip) > 0.3 && t.kmh > 1;
-    out[13] = slips ? (t.slip > 0 ? 1 : 2) : t.traction ? 3 : t.limiter ? 4 : t.burner > 0 ? 5 : 0;
+    out[13] = slips ? (t.slip > 0 ? 1 : 2) : t.traction ? 3 : t.limiter ? 4 : 0;
+    out[14] = t.burner;
     if (t.core > 0) { out[9] = out[12] = 0; out[10] = t.core; out[11] = t.thrust; }            // a jet engine
     return out;
 }

@@ -70,7 +70,7 @@ On Windows the gamepad uses XInput. Xbox 360, Xbox One and Xbox Series controlle
 | **V engines** | Muscle V8, Exotic V10, Grand Tourer V12 |
 | **Sixes, fives and fours** | Turbo Straight-six, Rally Five-cylinder, Civic Type R |
 | **Bikes and oddballs** | Superbike Four, Twin-rotor Rotary, Two-stroke Dirt Bike |
-| **Heavy and airborne** | Semi-truck Diesel, F-16 Jet, GE90 Turbofan |
+| **Heavy and airborne** | Semi-truck Diesel, F-16 F110-GE-129, B777 GE90-115B |
 
 Run `./firing-order --list` to see them all.
 

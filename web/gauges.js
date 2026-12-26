@@ -21,7 +21,7 @@ class Gauge {
     this.box = $(id);
     this.box.innerHTML = `<svg viewBox="0 0 100 94">${['track', 'red', 'fill', 'needle'].map(arc).join('')}<g class="marks"></g>
       <text class="value" x="50" y="53"></text><text class="unit" x="50" y="68">${unit}</text><text class="name" x="50" y="87"></text></svg>`;
-    [this.red, this.fill, this.marks, this.needle, this.value, this.unit, this.name] = ['red', 'fill', 'marks', 'needle', 'value', 'unit', 'name'].map(c => this.box.querySelector(`.${c}`));
+    [this.red, this.fill, this.marks, this.needle, this.value, this.name] = ['red', 'fill', 'marks', 'needle', 'value', 'name'].map(c => this.box.querySelector(`.${c}`));
     this.scale(0, 1);
   }
   part(x) { return within((x - this.low) / (this.high - this.low), 0, 1); }
@@ -31,8 +31,8 @@ class Gauge {
     this.red.style.strokeDasharray = `0 ${100 * this.part(redFrom)} 100 100`;
     this.marks.innerHTML = '';
     for (let x = low; step && x < high + step / 2; x += step) {
-      const [left, top] = onDial(this.part(x), 34);
-      this.marks.innerHTML += `<text x="${left}" y="${top}">${+(x / per).toFixed(1)}</text>`;
+      const mark = String(+(x / per).toFixed(1)), [left, top] = onDial(this.part(x), mark.length > 2 ? 32 : 34);
+      this.marks.innerHTML += `<text x="${left}" y="${top}">${mark}</text>`;
     }
     this.show(0, '0');
   }
@@ -50,41 +50,54 @@ const gauges = {
   rev: new Gauge('rev', 'rpm'), speed: new Gauge('speed', 'km/h'),
   turbo: new Gauge('turbo', '×1000 rpm'), boost: new Gauge('boost', 'bar'), power: new Gauge('power', 'kW'), torque: new Gauge('torque', 'Nm'),
 };
-for (const id of ['speed', 'power']) gauges[id].name.textContent = id;
-let jet = false;
+const jetGauges = { thrust: new Gauge('thrust', 'kN'), burner: new Gauge('burner', '%'), fan: new Gauge('fan', 'rpm'), core: new Gauge('core', 'rpm') };
+for (const [id, gauge] of Object.entries({ ...gauges, ...jetGauges })) gauge.name.textContent = id === 'burner' ? 'afterburner' : id;
+jetGauges.burner.scale(0, 100);
 
-// Sets the dials up for an engine. A jet stands still: it shows its two shafts and, in place of the torque, its thrust in kN.
-function setGauges({ redline, topSpeed, boost, turbo, torque, power }) {
-  jet = !topSpeed;
-  const rev = round(redline * 1.08, 10), speed = round(Math.max(topSpeed, 1) * 1.05, 8);
-  gauges.rev.scale(0, rev.high, { step: rev.step, per: 1000, redFrom: redline * (jet ? 1.02 : 0.97) });
+// Sets the dials up for an engine. A jet stands still and has its own: for it, torque is the thrust and turbo the core shaft.
+function setGauges({ redline, topSpeed, boost, turbo, torque, power, dry }) {
+  const jet = !topSpeed;
+  for (const id in gauges) $(id).hidden = jet;
+  for (const id in jetGauges) $(id).hidden = !jet;
+  $('force').hidden = jet;
+  if (jet) {
+    const thrust = round(torque * 1.05, 8), { fan, core, burner } = jetGauges;
+    jetGauges.thrust.scale(0, thrust.high, { step: thrust.step, redFrom: dry ? dry * 1.02 : Infinity });
+    fan.scale(0, redline * 1.1, { redFrom: redline * 1.02 });
+    core.scale(0, turbo * 1.1, { redFrom: turbo * 1.02 });
+    burner.show(0, 'off');
+    $('burner').hidden = !dry;
+    return;
+  }
+  const rev = round(redline * 1.08, 10), speed = round(topSpeed * 1.05, 8);
+  gauges.rev.scale(0, rev.high, { step: rev.step, per: 1000, redFrom: redline * 0.97 });
   gauges.speed.scale(0, speed.high, { step: speed.step });
   gauges.turbo.scale(0, round(Math.max(turbo / 1000, 1), 10).high);
   gauges.boost.scale(-1.1, boost ? round(boost * 1.1, 4).high : 0);
-  gauges.power.scale(0, jet ? 1 : round(power, 10).high);
-  gauges.torque.scale(jet ? 0 : -0.3 * torque, round(torque * 1.1, 10).high);      // a few make a little more than rated
+  gauges.power.scale(0, round(power, 10).high);
+  gauges.torque.scale(-0.3 * torque, round(torque * 1.1, 10).high);      // a few make a little more than rated
   gauges.boost.name.textContent = boost ? 'boost' : 'vacuum';
-  gauges.turbo.name.textContent = jet ? 'core' : 'turbo';
-  gauges.torque.name.textContent = jet ? 'thrust' : 'torque';
-  gauges.torque.unit.textContent = jet ? 'kN' : 'Nm';
   $('turbo').hidden = !turbo;
-  for (const id of ['speed', 'force', 'boost', 'power']) $(id).hidden = jet;
 }
 
 const FULL_G = 1.6;
 const fixed = (x, digits = 0) => (Math.round(x * 10 ** digits) / 10 ** digits + 0).toFixed(digits);      // never "-0"
 const signed = (x, digits) => (Number(fixed(x, digits)) > 0 ? '+' : '') + fixed(x, digits);
-const warnings = ['', 'wheelspin', 'wheels locking', 'traction control', 'rev limiter', 'afterburner'];
+const warnings = ['', 'wheelspin', 'wheels locking', 'traction control', 'rev limiter'];
 let warned = 0;
 
-function showState({ rpm, kmh, gear, running, gas, brake, g, gMost, gLeast, pressure, turbo, torque, power, warning }) {
+function showState({ rpm, kmh, gear, running, gas, brake, g, gMost, gLeast, pressure, turbo, torque, power, warning, burner }) {
   gauges.rev.show(rpm, fixed(rpm));
-  gauges.rev.name.textContent = jet ? 'fan' : `gear ${gear || 'N'}`;
+  gauges.rev.name.textContent = `gear ${gear || 'N'}`;
   gauges.speed.show(kmh, fixed(kmh));
   gauges.turbo.show(turbo / 1000, fixed(turbo / 1000));
   gauges.boost.show(pressure, signed(pressure, 1));
   gauges.power.show(power, fixed(power));
   gauges.torque.show(torque, fixed(torque));
+  jetGauges.thrust.show(torque, fixed(torque));
+  jetGauges.burner.show(100 * burner, burner > 0 ? fixed(100 * burner) : 'off');
+  jetGauges.fan.show(rpm, fixed(rpm));
+  jetGauges.core.show(turbo, fixed(turbo));
 
   $('g').textContent = `${signed(g, 2)} g`;
   $('g-bar').style.transform = `scaleX(${within(g / FULL_G, -1, 1)})`;

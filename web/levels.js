@@ -9,8 +9,8 @@ function text(at) {
 
 const numbers = (at, count) => [...new Float64Array(fo.memory.buffer, at, count)];
 function limits(i) {
-  const [redline, topSpeed, boost, turbo, torque, power] = numbers(fo.limits(i), 6);
-  return { redline, topSpeed, boost, turbo, torque, power };
+  const [redline, topSpeed, boost, turbo, torque, power, dry] = numbers(fo.limits(i), 7);
+  return { redline, topSpeed, boost, turbo, torque, power, dry };
 }
 
 onmessage = ({ data }) => {
