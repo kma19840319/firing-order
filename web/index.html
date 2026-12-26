@@ -13,15 +13,16 @@
   button.on { background: #005faf; }
   .row { display: flex; gap: .75rem; margin: .75rem 0; }
   .pedal { height: 8rem; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #dials { font-size: 1.25rem; min-height: 1.5em; white-space: pre; }
+  #start { background: #005faf; }
+  #dials { font-size: 1.25rem; min-height: 1.5em; white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <h1>Firing Order</h1>
 <select id="engine" aria-label="Engine" disabled></select>
-<p id="blurb">Loading…</p>
+<p id="blurb"></p>
 <button id="start" disabled>Start</button>
-<p id="dials"></p>
+<p id="dials">Loading…</p>
 <div class="row">
   <button id="brake" class="pedal">Brake (S)</button>
   <button id="gas" class="pedal">Gas (W)</button>
@@ -37,7 +38,7 @@ const pedals = { gas: 0, brake: 0 };
 let bytes, engines, context, node, driving = false;
 
 const send = (...call) => node?.port.postMessage(call);
-const fail = error => { $('blurb').textContent = `This did not work: ${error.message ?? error}`; };
+const fail = error => { $('dials').textContent = `This did not work: ${error.message ?? error}`; };
 
 // ---- engines: the worker sets the levels, then the audio thread takes over
 const worker = new Worker('levels.js');
@@ -47,6 +48,7 @@ worker.onmessage = ({ data }) => {
   engines = data.engines;
   $('engine').append(...engines.map((e, i) => new Option(`${i + 1}  ${e.name}`, i)));
   $('engine').disabled = $('start').disabled = false;
+  $('dials').textContent = 'Tap to start';
   choose();
 };
 function choose() {
@@ -62,8 +64,9 @@ fetch('firing-order.wasm').then(async file => {
   worker.postMessage(bytes);
 }).catch(fail);
 
-// ---- sound: a browser only allows it after a click or tap
-$('start').onclick = async () => {
+// ---- sound: a browser only allows it after a tap or key, so the first one anywhere on the page starts it
+async function start() {
+  if (!engines || context?.state === 'running') return;
   try {
     if (context) return await context.resume();
     if (navigator.audioSession) navigator.audioSession.type = 'playback';      // iPhone: play with the silent switch on
@@ -79,17 +82,21 @@ $('start').onclick = async () => {
     };
     node.connect(context.destination);
     choose();
+    for (const pedal in pedals) press(pedal, pedals[pedal] > 0);      // one can be held down already
   } catch (error) { fail(error); }
-};
+}
+for (const type of ['click', 'touchend', 'keydown']) addEventListener(type, start);
 
 // ---- pedals and keys
 function press(pedal, down) {
   pedals[pedal] = down ? 1 : 0;
+  if (!node) return;
   $(pedal).classList.toggle('on', down);
   if (down && driving) drive();
   send('pedals', pedals.gas, pedals.brake);
 }
 function drive() {
+  if (!node) return;
   driving = !driving;
   $('drive').classList.toggle('on', driving);
   send('drive', driving ? 1 : 0);
