@@ -8,6 +8,10 @@ Engines you can drive from your terminal. Every sound is simulated live in C++, 
 
 https://github.com/user-attachments/assets/4a88ed44-8601-4b6a-887e-7a305bb086c0
 
+## Play it in your browser
+
+**[Open the web page](https://kma19840319.github.io/firing-order/)**, press Start and hold the gas. There is nothing to install. It is a first version, with all the engines, two pedals and auto-drive.
+
 ## Download
 
 Get your system's file from the [latest release](https://github.com/Meenic/firing-order/releases/latest) and unpack it.
@@ -114,7 +118,7 @@ Keep optimisation on. An unoptimised build may be too slow for live sound. `./fi
 
 ### In a browser
 
-There is a first test page for the browser version. It needs [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) to build, and any local web server to open it:
+To run the web page on your own computer, build it with [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) and open it through any local web server:
 
 ```sh
 em++ -O2 -std=c++17 firing-order.cpp -o web/firing-order.wasm -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH
