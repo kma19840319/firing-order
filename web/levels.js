@@ -7,13 +7,18 @@ function text(at) {
   return new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)));
 }
 
+const numbers = (at, count) => [...new Float64Array(fo.memory.buffer, at, count)];
+function limits(i) {
+  const [redline, topSpeed, boost, turbo, torque, power] = numbers(fo.limits(i), 6);
+  return { redline, topSpeed, boost, turbo, torque, power };
+}
+
 onmessage = ({ data }) => {
   if (data instanceof ArrayBuffer) {
     fo = new WebAssembly.Instance(new WebAssembly.Module(data), anyImport).exports;
     fo._initialize();
-    postMessage({ engines: Array.from({ length: fo.count() }, (_, i) => ({ name: text(fo.name(i)), blurb: text(fo.blurb(i)) })) });
+    postMessage({ engines: Array.from({ length: fo.count() }, (_, i) => ({ name: text(fo.name(i)), blurb: text(fo.blurb(i)), ...limits(i) })) });
   } else {
-    const at = fo.levels(data);                              // first, because a call can replace memory.buffer
-    postMessage({ pick: [data, ...new Float64Array(fo.memory.buffer, at, 3)] });
+    postMessage({ pick: [data, ...numbers(fo.levels(data), 3)] });
   }
 };

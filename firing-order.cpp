@@ -351,6 +351,9 @@ public:
     Shift userShift(int dir) { userHold = 2.5; return shift(dir); }     // the automatic leaves the driver's choice alone for a bit
     void neutral() { if (gear || shifting) { queued = 0; beginShift(0); } }
     double gearRpm(int g) const { return wheel * ratio(g) * 60 / (2 * PI); }              // rpm the wheels would ask for
+    double ratedTorque() const { return peakTorque; }                                      // Nm, roughly the most it makes
+    double turboSpeed(double spin) const { return (250 + 2150 * spin) / std::sqrt(spec.spool); }      // turns a second, spin is 0 to 1
+    double turboSpeed() const { return spec.blown == Blown::Turbo ? turboSpeed(turbo) : 0; }
 
     Telemetry telemetry() const {
         Telemetry t;
@@ -1294,7 +1297,7 @@ private:
         wob += 0.0006 * (rng.bi() - wob);
         double y = 0;
         if (spec.blown == Blown::Turbo) {
-            const double rps = (250 + 2150 * turbo) / std::sqrt(spec.spool);      // turbo shaft speed
+            const double rps = turboSpeed(turbo);
             phTurbo += rps * (1 + 0.05 * wob) * DT; phTurbo -= std::floor(phTurbo);
             const double lvl = std::pow(turbo, 1.6) * (0.35 + 0.65 * thr);
             y += (std::sin(2 * PI * phTurbo) * 0.55 + 0.30 * std::sin(4 * PI * phTurbo)) * lvl * 0.075 * spec.whistle;
@@ -2665,12 +2668,21 @@ static const std::vector<EngineSpec> webSpecs = makeEngines();
 static Studio webStudio;
 static AutoDriver webDriver;
 static std::unique_ptr<Engine> webEngine, webNext;
-static double webGas = 0, webBrake = 0, webFade = 0;
+static double webGas = 0, webBrake = 0, webFade = 0, webMap = 1;
 static bool webAuto = false;
 
 WEB(count) int webCount()              { return static_cast<int>(webSpecs.size()); }
 WEB(name)  const char* webName(int i)  { return webSpecs[i].name.c_str(); }
 WEB(blurb) const char* webBlurb(int i) { return webSpecs[i].blurb.c_str(); }
+
+// What the gauges go up to: redline, km/h (0 for an aircraft engine), boost in bar, turbo rpm, Nm, kW.
+WEB(limits) const double* webLimits(int i) {
+    static double out[6];
+    const EngineSpec& s = webSpecs[i]; const Engine e(s, Engine::Levels{1, 1, 1});
+    out[0] = s.redline; out[1] = s.propeller ? 0 : s.vmax; out[2] = s.boostBar; out[3] = s.blown == Blown::Turbo ? e.turboSpeed(1) * 60 : 0;
+    out[4] = e.ratedTorque(); out[5] = e.ratedTorque() * s.redline * PI / 30 / 1000;
+    return out;
+}
 
 // Takes a moment, so not on the audio thread. pick() needs the result.
 WEB(levels) const double* webLevels(int i) {
@@ -2700,15 +2712,21 @@ WEB(render) const float* webRender() {
         if (webAuto) webDriver.drive(*webEngine, WEB_BLOCK / static_cast<double>(RATE));
         else { webEngine->setThrottle(webGas); webEngine->setBrake(webBrake); webEngine->setAutomatic(true); }
         webStudio.render(*webEngine, out, WEB_BLOCK, webFade, to);
+        webMap += (webEngine->telemetry().map - webMap) * 0.04;      // a gauge does not show every intake stroke
     }
     webFade = to;
     return out;
 }
-// rpm, km/h, gear, whether the engine runs, and how far the gas is down
+// Everything the gauges show, in the order that web/sound.js lists.
 WEB(state) const double* webState() {
-    static double out[5];
+    static double out[14];
     const Telemetry t = webEngine ? webEngine->telemetry() : Telemetry();
-    out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting; out[4] = t.pedal;
+    out[0] = t.rpm; out[1] = t.kmh; out[2] = t.gear; out[3] = t.running || t.starting; out[4] = t.pedal; out[5] = t.brake;
+    out[6] = t.g; out[7] = t.gMax; out[8] = t.gMin; out[9] = (webMap - 1) * PATM / 1e5;
+    out[10] = webEngine ? webEngine->turboSpeed() * 60 * std::min(1.0, t.rpm / 300) : 0;      // at rest when the engine is
+    out[11] = t.nm; out[12] = t.kw;
+    const bool slips = std::fabs(t.slip) > 0.3 && t.kmh > 1;
+    out[13] = slips ? (t.slip > 0 ? 1 : 2) : t.traction ? 3 : t.limiter ? 4 : 0;
     return out;
 }
 #endif  // FIRING_ORDER_WEB

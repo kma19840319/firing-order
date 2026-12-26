@@ -1,6 +1,8 @@
 // The audio thread: runs the simulation and hands its samples to the browser.
 const anyImport = new Proxy({}, { get: () => new Proxy({}, { get: () => () => 0 }) });     // the simulation needs nothing from outside
 
+const readings = ['rpm', 'kmh', 'gear', 'running', 'gas', 'brake', 'g', 'gMost', 'gLeast', 'pressure', 'turbo', 'torque', 'power', 'warning'];
+
 class FiringOrder extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return ['gas', 'brake'].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }));
@@ -18,9 +20,9 @@ class FiringOrder extends AudioWorkletProcessor {
     const at = fo.render();                                  // first, because a call can replace memory.buffer
     const samples = new Float32Array(fo.memory.buffer, at, left.length * 2);
     for (let i = 0; i < left.length; ++i) { left[i] = samples[2 * i]; right[i] = samples[2 * i + 1]; }
-    if (++this.blocks % 19 === 0) {                          // 20 times a second
-      const state = fo.state();
-      this.port.postMessage([...new Float64Array(fo.memory.buffer, state, 5), gas[0]]);
+    if (++this.blocks % 12 === 0) {                          // 31 times a second
+      const at = fo.state(), state = new Float64Array(fo.memory.buffer, at, readings.length);
+      this.port.postMessage(Object.fromEntries(readings.map((name, i) => [name, state[i]])));
     }
     return true;
   }
