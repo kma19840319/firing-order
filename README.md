@@ -42,6 +42,8 @@ Get your system's file from the [latest release](https://github.com/Meenic/firin
 
 **On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty or foot. WezTerm can too, once you set [`config.enable_kitty_keyboard = true`](https://wezterm.org/config/lua/config/enable_kitty_keyboard.html). Others work, but the pedals are less precise and you can't hold two at once, so there is no launch control.
 
+**The jets** stand still, so only the gas and the ignition do something. The dashboard shows the speed of both shafts and the thrust. In the F-16, the last fifth of the gas lights the afterburner. They start in about 10 seconds; the real ones take much longer.
+
 ### Controller (Windows)
 
 On Windows the gamepad uses XInput. Xbox 360, Xbox One and Xbox Series controllers work directly; DualShock 4 and DualSense controllers work through an XInput wrapper such as DS4Windows or Steam Input.
@@ -66,9 +68,9 @@ On Windows the gamepad uses XInput. Xbox 360, Xbox One and Xbox Series controlle
 | Type | For example |
 |---|---|
 | **V engines** | Muscle V8, Exotic V10, Grand Tourer V12 |
-| **Sixes, fives and fours** | Turbo Straight-six, Rally Five-cylinder, 1.9 TDI |
-| **Bikes and oddballs** | Superbike Four, Twin-rotor Rotary, Fart Engine |
-| **Heavy and airborne** | Semi-truck Diesel, Radial Aircraft, Fighter-plane V12 |
+| **Sixes, fives and fours** | Turbo Straight-six, Rally Five-cylinder, Civic Type R |
+| **Bikes and oddballs** | Superbike Four, Twin-rotor Rotary, Two-stroke Dirt Bike |
+| **Heavy and airborne** | Semi-truck Diesel, F-16 Jet, GE90 Turbofan |
 
 Run `./firing-order --list` to see them all.
 
@@ -81,6 +83,8 @@ The program simulates each engine 96,000 times a second, and the sound comes out
 - Fuel burns, a little differently each time, and pushes the piston, which turns the crankshaft.
 - Pressure waves run through the headers, mufflers and tailpipes and bounce off every joint.
 - A clutch, gearbox, tyres and car set the load on the engine.
+
+The jets are simpler: two shafts that spin up and down, tones from the number of fan and compressor blades, and noise that follows the speed of the exhaust jet.
 
 So the V8 burble comes from its firing order, and the boxer rumble from headers of unequal length. The physics is simplified: it aims for believable sound, not engineering accuracy.
 

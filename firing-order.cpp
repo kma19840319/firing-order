@@ -142,6 +142,10 @@ struct Biquad {
         double w = 2 * PI * f / sr, al = std::sin(w) / (2 * q), a0 = 1 + al, c = std::cos(w);
         b1 = (1 - c) / a0; b0 = b2 = b1 / 2; a1 = -2 * c / a0; a2 = (1 - al) / a0;
     }
+    void highpass(double f, double q, double sr) {
+        double w = 2 * PI * f / sr, al = std::sin(w) / (2 * q), a0 = 1 + al, c = std::cos(w);
+        b1 = -(1 + c) / a0; b0 = b2 = -b1 / 2; a1 = -2 * c / a0; a2 = (1 - al) / a0;
+    }
     double run(double x) {
         double y = b0 * x + z1;
         z1 = b1 * x - a1 * y + z2;
@@ -226,12 +230,31 @@ static inline double valveFlow(double Pc, double Tc, double V, double Pp, double
 //  3. ENGINE DESCRIPTION
 // =============================================================================
 
-enum class Kind  { FourStroke, TwoStroke, Rotary };
+enum class Kind  { FourStroke, TwoStroke, Rotary, Jet };
 enum class Blown { None, Turbo, Roots };
 enum class Valve { None, BlowOff, Flutter };
 
 struct CylSpec  { double fireDeg; int bank; double headerLen; int header; }; // header -1 = its own
 struct PipeSpec { double len, dia, lossHz, gain; };                          // metres, metres, Hz, 0..1
+
+// A jet engine has two shafts, one inside the other: the fan in front, and the core that burns the fuel.
+// Its idle and redline in EngineSpec are fan speeds.
+struct JetSpec {
+    double coreRpm = 10000, coreIdle = 0.7;      // at full power; idle as a part of that
+    double thrust = 100, burnerThrust = 0;       // kN; the second one with the afterburner, 0 = has none
+    double airflow = 100, nozzle = 0.6;          // kg/s and metres across, at full power without the afterburner
+    double spool = 5, starts = 8, coast = 4;     // seconds: idle to full power, start, and to half speed when off
+
+    struct Tone { double perTurn, idle, fast; }; // times per turn of the fan; level in dB at idle and at 80% speed
+    std::vector<Tone> tones;                     // the blades passing by
+    double toneLevel = 0.05;
+    int    blades = 22;                          // of the first fan stage
+    double buzz = 0;                             // rasp of the shock waves once the blade tips go supersonic
+    double hiss = 0.05, hissHz = 12000;          // turbulence in the fan
+    double rumble = 0.03;                        // the fire inside
+    double coreBlades = 0, whine = 0;            // the compressor behind the fan
+    double howl = 0, howlHz = 400, howlRise = 0; // a tone from the fire while starting: its pitch near idle, and how much it climbs
+};
 
 struct EngineSpec {
     std::string name, blurb;
@@ -247,7 +270,6 @@ struct EngineSpec {
     double friction = 1.0;
     double burnVar = 0.03;                       // how much each combustion differs
     double burnDur = 52;
-    bool   flap = false;                         // the sound comes from a loose flap, see flapSound()
 
     double headerDia = 0.042;
     std::vector<PipeSpec> exhaust;               // per bank, collector to tip
@@ -278,13 +300,172 @@ struct EngineSpec {
     double grip = 0.9;                           // tyre grip through the driven wheels, in g
     double squeal = 1.0;                         // tyre noise (0 on dirt)
     double pedalTime = 0.20;                     // seconds for the foot to push the gas right down
-    bool   propeller = false;                    // propeller load instead of a car
-    double propGear = 1.0; int propBlades = 3; double propLevel = 0.5;
+    double valveRpm = 0;                         // a valve in the exhaust keeps it quiet below this
+    JetSpec jet;
+    bool   isJet() const { return kind == Kind::Jet; }
 };
 
 // =============================================================================
 //  4. THE ENGINE SIMULATION
 // =============================================================================
+
+// ---- a jet engine -------------------------------------------------------------------------
+// Most of the noise is not made in the engine. It is made behind it, where the fast gas tears into still air.
+class Jet {
+public:
+    double core = 0;             // speed of the core shaft, 1 = full power
+    double burner = 0;           // afterburner, 0..1
+    double speed = 0;            // of the gas, m/s
+    double thrust = 0;           // kN
+
+    void build(const EngineSpec& e, Rng& rng) {
+        s = e.jet; fanIdle = e.idle / e.redline; fanTurns = e.redline / 60;
+        constexpr int N = 4096;
+        for (auto& t : turn) t.assign(N + 1, 0.0f);
+        for (const JetSpec::Tone& t : s.tones) {
+            const double ph = 2 * PI * rng.uni();
+            for (int i = 0; i <= N; ++i) {
+                const double y = 1.41 * std::sin(2 * PI * t.perTurn * i / N + ph);
+                turn[0][i] += static_cast<float>(y * std::pow(10, t.idle / 20));
+                turn[1][i] += static_cast<float>(y * std::pow(10, t.fast / 20));
+            }
+        }
+        // Every blade drags its own shock wave along. No two are alike, so the rasp repeats once per turn.
+        std::vector<double> at, high;
+        for (int b = 0; b < s.blades; ++b) { at.push_back((b + 0.30 * rng.bi()) / s.blades); high.push_back(1 + 0.45 * rng.bi()); }
+        double mean = 0, power = 0;
+        for (int i = 0; i <= N; ++i) {
+            const double x = static_cast<double>(i) / N;
+            int b = s.blades - 1; while (b > 0 && at[b] > x) --b;
+            const bool before = x < at[0];
+            const double from = before ? at[s.blades - 1] - 1 : at[b], to = b + 1 < s.blades && !before ? at[b + 1] : before ? at[0] : at[0] + 1;
+            const double h0 = before ? high[s.blades - 1] : high[b], h1 = b + 1 < s.blades && !before ? high[b + 1] : high[0];
+            const double y = h0 - (h0 + h1) * (x - from) / (to - from);
+            turn[2][i] = static_cast<float>(y); mean += y / N; power += y * y / N;
+        }
+        for (float& y : turn[2]) y = static_cast<float>((y - mean) / std::sqrt(power - mean * mean));
+        for (Delay& d : air) d.init(200);
+        drift.set(1.5); gust.set(2.5); gustFast.set(14); toneGust[0].set(5); toneGust[1].set(6); fire.set(170); fireHp.set(55); roar.set(110); roarHp.set(35);
+        hissLp.set(s.hissHz); hissHp.set(s.hissHz / 8); starterLp.set(9000); starterHp.set(2500); for (OnePole& f : far) f.set(e.airHz);
+        fanOut.set(9000);
+    }
+
+    // Moves the shafts. Gives the new speed of the fan, 1 = full power.
+    double spin(double fan, double gas, bool fuel, bool starting) {
+        const double dry = s.burnerThrust > 0 ? std::min(1.0, gas / 0.8) : gas;      // the last fifth of the lever is the afterburner
+        const double ci = s.coreIdle;
+        if (!fuel) {                                                                 // the air slows both shafts, less and less
+            core -= core * core / ci / s.coast * DT + 0.002 * DT;
+            lit = 0; settled = 0;
+        } else if (core < ci * 0.995 && settled <= 0) {                              // starting
+            const double u = core / ci;
+            if (starting && u > 0.30) lit = std::min(1.0, lit + DT / 0.4);
+            core += ci / s.starts * (u < 0.3 ? 1.1 : 0.62 + 1.1 * u * u) * DT;
+        } else {
+            if (settled <= 0) settled = 1;
+            lit = 1;
+            const double want = ci + (1 - ci) * dry, u = (core - ci) / (1 - ci);
+            // Little air goes through at low speed, so it takes the fuel slowly there and faster and faster after that.
+            core += clampd((want - core) * 3, -(1 - ci) / s.spool * (0.4 + 2.2 * u), (1 - ci) / s.spool * (0.45 + 1.9 * u)) * DT;
+        }
+        core = std::max(0.0, core);
+        if (settled > 0.001) settled -= settled * DT / 1.6;
+        const double u = core / ci;
+        double follow = u < 1 ? fanIdle * u * u : fanIdle + (1 - fanIdle) * (core - ci) / (1 - ci);
+        if (fuel) follow += fanIdle * 0.09 * (settled > 0 ? settled : 0);            // a start swings past idle before it settles
+        fan += (follow - fan) * DT / (fuel ? 0.10 * s.spool : 0.25);
+        const bool light = s.burnerThrust > 0 && fuel && gas > 0.9 && fan > 0.96;
+        wait = light ? wait + DT : 0;
+        if (wait > 0.35 && burner < 0.02) { bang = 1; burner = 0.25; }               // it lights, then the other rings follow
+        burner = clampd(burner + (wait > 0.35 ? DT / 1.3 : -DT / 0.30), 0, 1);
+        const double wet = s.burnerThrust > 0 ? s.burnerThrust / s.thrust : 1;
+        thrust = s.thrust * std::pow(clampd(fan, 0, 1.1), 3.4) * (1 + (wet - 1) * burner);
+        speed = 1000 * s.thrust / s.airflow * std::pow(clampd(fan, 0, 1.1), 2.2) * (1 + (wet - 1) * burner) * (0.3 + 0.7 * lit);
+        return std::max(0.0, fan);
+    }
+
+    void sound(double fan, Rng& rng, double& exL, double& exR, double& in, double& mech) {
+        if (--stale <= 0) { stale = 64; retune(fan); }
+        const double wander = drift.lp(rng.bi());
+        phase += fan * fanTurns * (1 + 0.25 * wander) * DT; phase -= std::floor(phase);
+        const double x = phase * 4096; const int i = std::min(4095, static_cast<int>(x)); const double f = x - i;
+        auto look = [&](int k) { return turn[k][i] + f * (turn[k][i + 1] - turn[k][i]); };
+        const double g0 = 1 + 28 * toneGust[0].lp(rng.bi()), g1 = 1 + 25 * toneGust[1].lp(rng.bi());        // the air it breathes is never smooth
+        const double blades = (look(0) * (1 - fast) * g0 + look(1) * fast * g1) * toneNow;
+        const double white = rng.bi(), rough = hissHp.hp(hissLp.lp(white));
+        in = fanOut.lp(blades + look(2) * buzzNow * (0.8 + 0.2 * g1)) + rough * hissNow;
+
+        // the jet: one shared and one separate noise for each side
+        const double both = rng.bi(), slow = std::exp(48 * gust.lp(rng.bi()) + 9 * (1 + crackle) * gustFast.lp(rng.bi()));
+        const double low = fireHp.hp(fire.lp(both)) * fireNow, wall = roarHp.hp(roar.lp(white)) * roarNow;
+        bang -= bang * DT / 0.09; const double thump = 2.2 * bang * std::sin(9 * (1 - bang));
+        double out[2];
+        for (int c = 0; c < 2; ++c) {
+            double y = (0.75 * both + 0.66 * rng.bi()) * mixNow;
+            y = hp[c].hp(lp[c].lp(y)); y = y + shockNow * shock[c].run(y);
+            y = far[c].lp(y) * slow;
+            // Strong waves are lopsided, and their peaks travel faster than the rest until they become shocks: the crackle.
+            y += crackle * 0.07 * (y * y - jetNow * jetNow) / (jetNow + 1e-6);
+            air[c].write(y);
+            const double reach = 7 * crackle / (jetNow + 1e-6), first = air[c].read(60);
+            out[c] = air[c].read(clampd(60 - reach * air[c].read(clampd(60 - reach * first, 2, 180)), 2, 180));
+            out[c] += low + wall + thump + 0.35 * blades;
+        }
+        exL = out[0]; exR = out[1];
+
+        // starting: a small turbine or a blast of air turns the core, then the fire howls until idle
+        const double u = core / s.coreIdle;
+        starterNow += ((starter ? smooth01(u * 12) * (1 - smooth01((u - 0.62) / 0.15)) : 0) - starterNow) * DT * 6;
+        phStart += (1500 + 9500 * smooth01(u * 4)) * DT; phStart -= std::floor(phStart);
+        const double spinUp = starterNow * (0.05 * starterHp.hp(starterLp.lp(rng.bi())) + 0.010 * std::sin(2 * PI * phStart) * (1 - smooth01(u * 4 - 0.6)));
+        const double howling = s.howl * lit * (starter ? smooth01((u - 0.30) / 0.45) * (1 - smooth01((u - 0.93) / 0.07)) : 0);
+        phHowl += s.howlHz * (1 - s.howlRise * (1 - u)) * (1 + 0.5 * wander) * DT; phHowl -= std::floor(phHowl);
+        const double h = howling * (std::sin(2 * PI * phHowl) + 0.4 * std::sin(4 * PI * phHowl)) * g0;
+        exL += h; exR += h;
+        phCore += core * s.coreRpm / 60 * s.coreBlades * (1 + 0.2 * wander) * DT; phCore -= std::floor(phCore);
+        mech = spinUp + s.whine * std::min(1.0, core * core / s.coreIdle / s.coreIdle) * std::sin(2 * PI * phCore) * g1;
+    }
+    bool starter = false;
+
+private:
+    JetSpec s;
+    double fanIdle = 0.3, fanTurns = 100;
+    std::vector<float> turn[3];              // one turn of the fan: tones at idle, tones at speed, shock waves
+    double phase = 0, phStart = 0, phHowl = 0, phCore = 0;
+    double lit = 0, settled = 0, wait = 0, bang = 0, starterNow = 0;
+    double fast = 0, toneNow = 0, buzzNow = 0, hissNow = 0, mixNow = 0, jetNow = 0, shockNow = 0, fireNow = 0, roarNow = 0, crackle = 0;
+    int    stale = 0;
+    OnePole drift, gust, gustFast, toneGust[2], fire, fireHp, roar, roarHp, hissLp, hissHp, starterLp, starterHp, fanOut, lp[2], hp[2], far[2];
+    Biquad shock[2];
+    Delay  air[2];
+
+    // Slow things: how loud and how high everything is at this speed.
+    void retune(double fan) {
+        const double full = 1000 * s.thrust / s.airflow;
+        // Noise power grows with the 8th power of the speed of the gas, and with the 3rd once that is far above the speed of sound.
+        auto power = [](double v) { return std::pow(v, 8) / (1 + std::pow(v / 400, 5)); };
+        const double wide = s.nozzle * (1 + 0.3 * burner);
+        jetNow = wide / s.nozzle * std::sqrt(power(speed) / power(full));
+        const double pitch = clampd(0.25 * speed / wide, 40, 1500);                  // big and slow is deep, small and fast is high
+        for (int c = 0; c < 2; ++c) { lp[c].set(pitch * 1.7); hp[c].set(pitch * 0.6); }
+        mixNow = jetNow * 1.75 * std::sqrt((2 - lp[0].a) / lp[0].a) * 1.17;
+        // Gas that leaves faster than sound pulses in a row of shocks, and they hiss on their own note.
+        const double mach = speed / 490, supersonic = clampd((mach - 1) * 4, 0, 1);
+        const double beta = std::sqrt(std::max(0.05, mach * mach - 1));
+        for (Biquad& b : shock) { const Biquad was = b; b.bandpass(clampd(0.7 * speed / (1.1 * std::min(beta, 1.0) * wide), 500, 2500), 1.0, SR); b.z1 = was.z1; b.z2 = was.z2; }
+        shockNow = 1.1 * supersonic;
+        crackle = clampd((speed - 450) / 350, 0, 1);
+
+        const double n = clampd(fan, 0, 1.1), i = fanIdle;
+        fast = smooth01((n - i) / (0.8 - i));
+        // The tones grow with the fan until the air in the intake moves so fast that little sound gets out against it.
+        toneNow = s.toneLevel * std::pow(n / i, n < i ? 2.0 : 1.0) * (1 - 0.75 * smooth01((n - 0.85) / 0.15));
+        buzzNow = s.buzz * smooth01((n - 0.68) / 0.22);
+        hissNow = s.hiss * std::pow(n / i, n < i ? 2.5 : 1.0) * 1.75 * std::sqrt((2 - hissLp.a) / hissLp.a);
+        fireNow = s.rumble * lit * std::pow(std::max(core / s.coreIdle, 0.3), 3.0) * 1.75 * std::sqrt((2 - fire.a) / fire.a) * 1.2;
+        roarNow = 0.55 * burner * 1.75 * std::sqrt((2 - roar.a) / roar.a) * 1.2;
+    }
+};
 
 struct Telemetry {
     double rpm = 0, throttle = 0, pedal = 0, brake = 0, clutch = 1, map = 1, boost = 0, kmh = 0, kw = 0, nm = 0, slip = 0, g = 0;
@@ -292,6 +473,7 @@ struct Telemetry {
     int  gear = 0;
     bool running = false, starting = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
     bool automatic = false, tcOn = true;
+    double core = 0, thrust = 0, burner = 0;      // jets: rpm of the core shaft, kN, afterburner 0..1
 };
 
 class Engine {
@@ -314,7 +496,7 @@ public:
     void setThrottle(double t) { gasTarget = clampd(t, 0, 1); }
     void setBrake(double b)    { brakeTarget = clampd(b, 0, 1); }
     void setClutch(double c)   { clutchTarget = clampd(c, 0, 1); }              // 1 = pedal pushed down
-    void setAutomatic(bool on) { automatic = on && !spec.propeller; }
+    void setAutomatic(bool on) { automatic = on && !spec.isJet(); }
     void setTraction(bool on)  { tcOn = on; }
     void setStall(bool on)     { stallMode = on; }
     void toggleIgnition()      { if (ignition) { ignition = false; starter = 0; } else start(); }
@@ -322,7 +504,7 @@ public:
     void coldStart()           { neutral(); ignition = false; starter = 0; coolT = 0.4; }    // stops first, see warmUp()
     void start()               { ignition = true; starter = 5.0; startT = kickT = coolT = 0;
                                  catchT = motor.kick ? (cold > 0.5 ? KICK : 0) + 0.06 : 0.35 + motor.wait * cold + 0.30 * grit.uni(); }
-    void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; }
+    void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; jet.core = spec.jet.coreIdle; }
 
     // For another program that has its own car: speed, gas and spark cut stay as set until the next call.
     void hold(double rpm, double gas, bool cut = false, bool on = true) {
@@ -336,7 +518,7 @@ public:
 
     enum class Shift { Ok, AtEnd, TooFast };
     Shift shift(int dir) {
-        if (spec.propeller) return Shift::AtEnd;
+        if (spec.isJet()) return Shift::AtEnd;
         const int from = shifting ? shiftTo : gear;
         int to = std::max(0, std::min(spec.gears, from + dir));
         if (to == from) return Shift::AtEnd;
@@ -365,6 +547,7 @@ public:
         t.running = ignition && !t.starting; t.limiter = limiting;
         t.shifting = shifting; t.clutchSlip = gear > 0 && !shifting && !locked && pedal > 0.03 && ignition;
         t.slip = slip; t.g = accel / 9.81; t.gMax = gMax; t.gMin = gMin; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
+        if (spec.isJet()) { t.core = jet.core * spec.jet.coreRpm; t.thrust = jet.thrust; t.burner = jet.burner; t.throttle = pedal; }
         return t;
     }
     double rpm() const { return omega * 60 / (2 * PI); }
@@ -376,6 +559,7 @@ public:
     // One simulation step. Fills the exhaust (stereo), intake and mechanical signals.
     void step(double& exL, double& exR, double& in, double& mech) {
         pedals();
+        if (spec.isJet()) { stepJet(exL, exR, in, mech); return; }
         gearbox();
         controls();
         const double dTheta = omega * DT;                               // crank radians this step
@@ -395,7 +579,6 @@ public:
         if (spec.pumpInjector) running += ((starter > 0 || catchT > 0 ? 0.0 : 1.0) - running) * DT * 24;
         stepIntake(runnerFlow, in);
         stepExhaust(exL, exR);
-        if (spec.flap) exL = exR = flapSound();
         stepCrank(torque);
         stepMechanical(knock, mech);
         road = roadSound();
@@ -405,7 +588,6 @@ public:
         hush += ((overrun && !plain ? 0.3 : 1) - hush) * DT * (thrLP > 0.05 ? 30 : 2);       // an engine coasting with the gas shut is quiet
         exL *= hush * gEx * spec.exLevel; exR *= hush * gEx * spec.exLevel;
         in = in * gIn * spec.inLevel + blowerSound();
-        if (spec.propeller) { double p = propSound(); exL += p; exR += p; }
         // Switched off and stopped: leftover pressure waves and the wind of a rolling car fade out.
         still = clampd(still + DT * (ignition || omega > 1 ? 10 : -1), 0, 1);
         exL *= still; exR *= still; in *= still; mech *= still; road *= still;
@@ -452,13 +634,13 @@ private:
     double pedal = 0, thr = 0, thrLP = 0, idleTrim = 0.02, idleAir = 0, idleSpark = 1, rateLP = 0, lastRpm = 0, brake = 0;
     double gasTarget = 0, brakeTarget = 0, clutchTarget = 0, clutchPedal = 0, want = 0, alpha = 0, lastOmega = 0;
     double pPlenum = PATM, boost = 0, turbo = 0, exFlow = 0, exFlowRef = 1, throttleFlow = 0;
-    bool   plain = spec.flap || spec.plain;
+    bool   plain = spec.plain;
     double loose = spec.plain ? 1 : 0;                             // how much of spec.bare is heard now
     double running = 0;                           // pump injectors: silent (0) while cranking, else 1
     double ease = 1;                              // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
     double fresh = 0;                             // 1 = the plain mix while cranking, gone 1.5 s after the engine runs
     double still = 1;                             // 0 once the engine is off and has stopped
-    double air = 1, hush = 1, warm = 1, calm = 0.2, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
+    double air = 1, hush = 1, warm = 1, calm = 0.1, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
     bool   firstFuel = false;
@@ -477,25 +659,37 @@ private:
     double gMax = 0, gMin = 0;
     bool   tcOn = true, parked = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
-    double phTurbo = 0, phBlower = 0, phGear = 0, phTooth = 0, phProp = 0;
-    OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
+    double phTurbo = 0, phBlower = 0, phGear = 0, phTooth = 0;
+    OnePole bovLp, bovHp, whLp, roadLp, windLp, windHp, scrubLp;
     Biquad sq1, sq2;
     double sqEnv = 0, clunk = 0;
     double wob = 0;
 
-    // loose flap
-    double push = 0, gut = 0, tank = 1, flapX = -1, flapV = 0, flowWas = 0, leak = 0, grip = 1;
-    OnePole sway, soft, wet;
-    Biquad cheeks;
-
     Biquad res[3], cog[3];
     double grind = 0, pullAvg = 8, tooth = 0, thud = 0, breath = 0; OnePole cogLp;     // see starterSound()
+    double valve = 0; OnePole valveLp[2];         // in the exhaust, see EngineSpec::valveRpm
     double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
 
     double gEx = 1, gIn = 1, gMech = 1;
 
+    // ---- jet engine -----------------------------------------------------------
+    Jet jet;
+    void stepJet(double& exL, double& exR, double& in, double& mech) {
+        if (coolT > 0 && jet.core < 0.1 && (coolT -= DT) <= 0) start();
+        const double full = spec.redline * 2 * PI / 60;
+        jet.starter = ignition && starter > 0;
+        const double fan = jet.spin(omega / full, pedal, ignition, jet.starter);
+        if (!holdRpm) omega = fan * full;
+        if (jet.core >= spec.jet.coreIdle * 0.99) starter = 0;
+        jet.sound(omega / full, rng, exL, exR, in, mech);
+        still = clampd(still + DT * (ignition || omega > 0.02 * full ? 10 : -1), 0, 1);
+        exL *= still * spec.exLevel; exR *= still * spec.exLevel; in *= still * spec.inLevel; mech *= still * spec.mechLevel;
+        road = 0;
+    }
+
     // ---- construction --------------------------------------------------------
     void build() {
+        if (spec.isJet()) { jet.build(spec, grit); return; }
         const int n = static_cast<int>(spec.cyl.size());
         cycle = spec.kind == Kind::Rotary ? 1080 : (spec.kind == Kind::TwoStroke ? 360 : 720);
         norm  = spec.kind == Kind::Rotary ? 720.0 / 1080.0 : 1.0;
@@ -566,9 +760,9 @@ private:
         cog[0].bandpass(620 * mp, 0.9, SR); cog[1].bandpass(1350 * mp, 0.8, SR); cog[2].bandpass(2800 * mp, 0.8, SR); cogLp.set(2200 * mp);
         tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
-        bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
+        bovLp.set(5200); bovHp.set(900); whLp.set(9000);
+        for (OnePole& v : valveLp) v.set(400);
         roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
-        sway.set(2.5); soft.set(2600); wet.set(3500); cheeks.bandpass(250, 1.1, SR);
         sq1.bandpass(815, 14, SR); sq2.bandpass(1240, 11, SR);
 
         const double perCycle = spec.kind == Kind::TwoStroke ? 2 : 1;
@@ -576,13 +770,14 @@ private:
         peakTorque = 95 * shown * perCycle * (1 + 0.8 * spec.boostBar);
         exFlowRef = shown * 1e-3 * perCycle * 1.1 * spec.redline / 120 * 0.42;
         rushRef = exFlowRef / 0.42 * 0.7 * (1 + spec.boostBar);
-        calm = plain ? 1 : 0.20;
+        calm = plain ? 1 : 0.10;
         gTop = spec.redline * 2 * PI / 60 / (spec.vmax / 3.6);
     }
 
     // Run on a virtual dyno for a moment and set each microphone to the same level,
     // so exLevel / inLevel / mechLevel mean the same thing for every engine.
     void calibrateLevels() {
+        if (spec.isJet()) return;                // its levels are absolute
         Engine t(spec, false);
         t.ignition = true; t.holdRpm = true; t.gasTarget = t.pedal = 1; t.heat = 1; t.turbo = 1; t.cold = 0;
         t.omega = spec.redline * 0.7 * 2 * PI / 60;
@@ -1006,7 +1201,7 @@ private:
         // Turbulence grows faster than the flow and gets brighter with it. Some is always left,
         // but it takes 2 s to build up after a start.
         warm = plain ? 1 : starter > 0 || catchT > 0 ? 0 : std::min(1.0, warm + DT / 2);
-        const double least = 0.20 + 0.24 * warm;
+        const double least = 0.10 + 0.12 * warm;
         calm += (least + (1 - least) * load * load - calm) * DT / 0.15;
         rush = load + ease * (calm - load);
         if (spec.pumpInjector && !muteExtras) rush += running * (0.09 + 0.59 * pull - rush);
@@ -1014,7 +1209,7 @@ private:
         rush *= air;
         const double bright = exDull + (exBright - exDull) * rush;
         // An open pipe end sends the lowest notes back in. The faster the gas, the more of them escape.
-        const double held = (0.12 - 0.064 * ease) * (1 - load), burble = 1 + ease * (1 - load) * (1 - load);      // burble: the pulses stand out more at low load
+        const double held = (0.12 - 0.02 * ease) * (!plain ? 1 - load : inCabin || muteExtras ? 0 : 0.8 * (1 - pull)), burble = 1 + ease * (1 - load) * (1 - load);      // burble: the pulses stand out more at low load
         for (auto& b : banks) {                                            // headers meet at the collector
             Pipe& p0 = b.pipes[0];
             double num = p0.Y * p0.outB, den = p0.Y;
@@ -1065,6 +1260,10 @@ private:
                 }
             }
         }
+        if (spec.valveRpm > 0) {                                           // shut, it holds back the notes above 400 Hz the most
+            valve += (smooth01((rpm() - spec.valveRpm) / 1500) - valve) * DT * 8;
+            for (int c = 0; c < 2; ++c) { double& x = c ? exR : exL; const double low = valveLp[c].lp(x); x = low * (0.65 + 0.35 * valve) + (x - low) * (0.35 + 0.65 * valve); }
+        }
     }
 
     // Unburnt mixture lighting up in the hot exhaust: the pops and bangs.
@@ -1089,29 +1288,6 @@ private:
         return clampd(b.popAmp * 1.25 * swell, -0.25, 0.60) * (1 + 0.5 * rng.bi()) * (0.25 + 0.75 * warm) * (plain || spec.kind == Kind::Rotary ? 1 : clampd(rpm() / spec.idle - 1, 0.3, 1));     // softer right after a start and near idle
     }
 
-    // ---- a loose flap ---------------------------------------------------------------------
-    // Gas pressure pushes the flap open, the pressure drops, the flap slaps shut, and again.
-    // Nothing times it: the pitch comes from its tension, which is never steady.
-    double flapSound() {
-        const double n = clampd(rpm() / spec.redline, 0, 1);
-        tank += DT * (thr > 0.05 ? (0.25 - tank) / 3.0 : (1 - tank) / 1.2);               // a long one runs out of pressure
-        if (leak > 0) leak -= DT; else if (thr < 0.05 && rng.uni() < DT * 0.35) leak = 0.05 + 0.15 * rng.uni();
-        const double to = std::sqrt(thr) * (1.3 + 1.7 * tank) * (spark ? 1 : 0.3) + (leak > 0 ? 1.25 : 0);
-        push += (to - push) * DT / (to > push ? 0.02 : 0.25);
-
-        const double tune = (50 + 45 * n) * (0.45 + 0.35 * std::min(push, 3.0)) * std::exp(30 * sway.lp(rng.bi()));      // Hz
-        const double w = 2 * PI * tune, open = 0.1 * std::tanh(25 * std::max(0.0, flapX)), flow = open * std::sqrt(gut);
-        gut = std::max(0.0, gut + DT * (90 * (push - gut) - 3500 * flow));
-        const bool shut = flapX < 0;
-        flapV += DT * (w * w * (gut - grip - flapX * (shut ? 4 : 1)) - w * (shut ? 1.6 : 0.25) * flapV);
-        flapX += DT * flapV;
-        if (!shut && flapX < 0) grip = 1 + 0.22 * rng.uni() * (rng.uni() < 0.12 * (1.6 - tank) ? 2 : 1);                  // sticks a little differently each time
-
-        const double jet = flow * (1 + 0.10 * wet.lp(rng.bi()));                           // the air is turbulent
-        const double y = soft.lp((jet - flowWas) * SR / 2000); flowWas = jet;
-        return y + 0.7 * cheeks.run(y);
-    }
-
     // ---- crankshaft, clutch, gearbox, car -----------------------------------------------
     double ratio(int g) const {
         if (g <= 0) return 0;
@@ -1133,14 +1309,8 @@ private:
         torqueLP += (T - torqueLP) * DT * 14;
         showT += (T - showT) * DT * 5;
 
-        double load = 0;
-        if (spec.propeller) {
-            const double wr = spec.redline * 0.97 * 2 * PI / 60;
-            load = peakTorque * 0.92 * (omega / wr) * (omega / wr);
-        } else {
-            load = clutchTorque();
-            stepCar(load * ratio(gear) * 0.94);
-        }
+        const double load = clutchTorque();
+        stepCar(load * ratio(gear) * 0.94);
         if (!holdRpm) omega = std::max(0.0, omega + (T - load) / spec.inertia * DT);
     }
 
@@ -1194,7 +1364,7 @@ private:
     void valveTicks(Cylinder& c, double a) {
         const double prev = c.lastPh < 0 ? c.lastPh + 720 : c.lastPh;
         if (spec.kind != Kind::FourStroke) return;
-        const double n = 0.25 + rpm() / spec.redline, loud = spec.diesel || spec.propeller || spec.plain ? n * n : n * (1 + 0.2 * n);
+        const double n = 0.25 + rpm() / spec.redline, loud = spec.diesel || spec.plain ? n * n : n * (1 + 0.2 * n);
         if (prev < spec.ivc && a >= spec.ivc) tick += loud * (0.7 + 0.5 * rng.uni());
         if (prev < spec.evc && a >= spec.evc && prev > 90) tick += loud * (0.5 + 0.5 * rng.uni());
     }
@@ -1227,7 +1397,7 @@ private:
         }
 
         mech += starterSound();
-        if (spec.gearWhine > 0 && gear > 0 && !spec.propeller) {            // straight-cut gears
+        if (spec.gearWhine > 0 && gear > 0) {                               // straight-cut gears
             phGear += wheel * gTop * (1.6 + 0.12 * gear) * 7.0 * DT;
             if (phGear > 2 * PI) phGear -= 2 * PI * std::floor(phGear / (2 * PI));
             const double l = 0.3 + clampd(std::fabs(shaftT) / peakTorque, 0, 1);
@@ -1242,9 +1412,7 @@ private:
     Starter pickStarter() const {
         Starter m;
         const double each = spec.litres / static_cast<double>(spec.cyl.size());
-        if (spec.flap)                           m.wait = 0;
-        else if (spec.propeller)                 m = {0.42, 1.00, 1.15};                   // inertia starter, very slow
-        else if (spec.diesel && spec.litres > 6) m = {0.72, 0.55, 1.20, 0.3};              // big geared starter
+        if (spec.diesel && spec.litres > 6) m = {0.72, 0.55, 1.20, 0.3};              // big geared starter
         else if (spec.kind == Kind::TwoStroke)   m = {1.70, 0.00, 0.60, 0.6, true};
         else {
             if (spec.mass < 450)                 m = {1.20, 0.05, 1.20};                   // motorbike
@@ -1263,7 +1431,7 @@ private:
     // The starter pinion grinds on the flywheel teeth. Each tooth hits a little differently, and
     // the motor strains into every compression, then runs on until the next one.
     double starterSound() {
-        const bool on = cranking() && !spec.flap;
+        const bool on = cranking();
         if (on && grind < 1e-3) { thud = 1; pullAvg = 45 * motor.turn; }                                 // the pinion slams into mesh
         grind += ((on ? 1 : 0) - grind) * DT * (on ? 40 : 25);
         if (grind < 1e-3) return 0;
@@ -1281,7 +1449,7 @@ private:
     }
     double starterFree() const { return motor.turn * (33.75 - 10.5 * cold); }           // rad/s, slower when cold
     double roadSound() {
-        if (muteExtras || spec.propeller) return 0;
+        if (muteExtras) return 0;
         const double n = rng.bi(), sp = vel / 40;
         double y = roadLp.lp(n) * (0.6 + 2.4 * loose) * std::min(1.5, sp) + windHp.hp(windLp.lp(n)) * (0.2 + 0.75 * loose) * sp * sp;
         // Tyres past their grip: scrub plus a wavering squeal.
@@ -1291,7 +1459,7 @@ private:
         return y;
     }
 
-    // ---- turbo, blow-off valve, supercharger, propeller ----------------------------------------
+    // ---- turbo, blow-off valve, supercharger ---------------------------------------------------
     double blowerSound() {
         if (muteExtras || spec.blown == Blown::None) return 0;
         wob += 0.0006 * (rng.bi() - wob);
@@ -1324,16 +1492,6 @@ private:
             y += (std::sin(p) + 0.55 * std::sin(2 * p + 0.7) + 0.32 * std::sin(3 * p + 1.9) + 0.15 * std::sin(4 * p)) * lvl * 0.13 * spec.whistle;
         }
         return y;
-    }
-    double propSound() {
-        if (muteExtras) return 0;
-        const double n = rpm() / spec.redline;
-        phProp += omega / (2 * PI) * spec.propGear * spec.propBlades * DT;
-        if (phProp >= 1) { phProp -= std::floor(phProp); wob = 0.18 * rng.bi(); }
-        const double w = 0.11 - 0.05 * clampd(n, 0, 1);                              // sharper near sonic tips
-        const double x = (phProp - 0.5) / w, bump = -x * std::exp(-0.5 * x * x);
-        const double swish = propHp.hp(propLp.lp(rng.bi())) * (0.35 + 1.4 * std::exp(-0.5 * x * x));
-        return (bump * (1 + wob) + swish * 1.6) * std::pow(clampd(n, 0, 1.1), 2.1) * spec.propLevel * 1.3;
     }
 };
 
@@ -1535,8 +1693,8 @@ static std::vector<EngineSpec> makeEngines() {
         s.headerDia = 0.040;
         // header, diffuser, belly, baffle cone, stinger, silencer
         s.exhaust = {{0.20, 0.052, 12000, 0.99}, {0.16, 0.078, 12000, 0.99}, {0.22, 0.110, 12000, 0.99},
-                     {0.10, 0.060, 12000, 0.99}, {0.22, 0.026, 12000, 0.98}, {0.24, 0.036, 6500, 0.95}};
-        s.steep = 1.2; s.crackle = 0.25; s.runnerLen = 0.12; s.plenum = 0.6; s.ductLen = 0.25;
+                     {0.10, 0.060, 12000, 0.99}, {0.22, 0.026, 12000, 0.98}, {0.24, 0.036, 1000, 0.95}};
+        s.steep = 1.2; s.airHz = 3500; s.crackle = 0.25; s.runnerLen = 0.12; s.plenum = 0.6; s.ductLen = 0.25;
         s.inLevel = 0.40; s.mechLevel = 0.20; s.mass = 180; s.vmax = 125; s.gears = 5; s.spread = 2.7; s.shiftTime = 0.09;
         s.block = {{1300, 2800, 5000}};
         s.grip = 0.60; s.squeal = 0; s.pedalTime = 0.12;
@@ -1553,45 +1711,6 @@ static std::vector<EngineSpec> makeEngines() {
         s.inLevel = 0.30; s.mechLevel = 0.62; s.mass = 17000; s.vmax = 105; s.gears = 9; s.spread = 7.5; s.shiftTime = 0.45;
         s.block = {{620, 1450, 2700}};
         s.grip = 0.35; s.pedalTime = 0.30;
-    });
-
-    add("Radial Aircraft", "30 L nine-cylinder and a big propeller", [](EngineSpec& s) {
-        // Fires every second cylinder around the circle: 1-3-5-7-9-2-4-6-8.
-        s.cyl = layout(even(9), {0}, {0.35, 0.48, 0.62, 0.75, 0.90, 0.42, 0.55, 0.70, 0.82});
-        s.litres = 30; s.boreStroke = 0.89; s.compression = 6.7; s.idle = 520; s.redline = 2400; s.inertia = 11;
-        s.evo = 112; s.evc = 390; s.ivo = 338; s.ivc = 600; s.burnVar = 0.13;
-        s.headerDia = 0.072;
-        s.exhaust = {{0.60, 0.120, 9000, 0.98}, {0.40, 0.120, 9000, 0.98}};
-        s.steep = 1.1; s.crackle = 0.3; s.exNoise = 0.7; s.airHz = 3200; s.plenum = 14; s.runnerLen = 0.6;
-        s.inLevel = 0.2; s.mechLevel = 0.22; s.propeller = true; s.propGear = 0.5625; s.propBlades = 3; s.propLevel = 0.75;
-        s.block = {{520, 1200, 2400}};
-        s.pedalTime = 0.9;                            // a big lever, moved with care
-    });
-
-    add("Fighter-plane V12", "27 L supercharged, twelve open stub exhausts", [](EngineSpec& s) {
-        // Every cylinder exhales through its own short stack: twelve separate "banks".
-        s.cyl = layout(even(12), {0, 11, 4, 7, 2, 9, 5, 6, 1, 10, 3, 8}, {0.16});
-        s.litres = 27; s.boreStroke = 0.9; s.compression = 6.0; s.idle = 600; s.redline = 3000; s.inertia = 8;
-        s.evo = 114; s.evc = 384; s.ivo = 340; s.ivc = 598; s.burnVar = 0.10;
-        s.headerDia = 0.062;
-        s.exhaust = {{0.16, 0.066, 14000, 0.99}};
-        s.steep = 1.3; s.crackle = 0.35; s.exNoise = 0.35; s.airHz = 1600; s.plenum = 14; s.runnerLen = 0.4;
-        s.blown = Blown::Roots; s.boostBar = 0.6; s.whistle = 0.35;
-        s.inLevel = 0.25; s.mechLevel = 0.20; s.propeller = true; s.propGear = 0.477; s.propBlades = 4; s.propLevel = 0.5;
-        s.block = {{600, 1300, 2600}};
-        s.pedalTime = 0.8;
-    });
-
-    add("Fart Engine", "100 cc natural gas single, one loose valve, no muffler", [](EngineSpec& s) {
-        s.kind = Kind::TwoStroke;
-        s.cyl = layout({0}, {0}, {0.05});
-        s.litres = 0.10; s.compression = 7; s.idle = 1500; s.redline = 8000; s.inertia = 0.006; s.friction = 1.5;
-        s.breath = 1.6; s.evo = 86; s.ivo = 116; s.burnVar = 0.25; s.burnDur = 60; s.flap = true;
-        s.headerDia = 0.040;
-        s.exhaust = {{0.10, 0.034, 2600, 0.90}, {0.05, 0.045, 2600, 0.90}};
-        s.crackle = 0.4;
-        s.runnerLen = 0.12; s.plenum = 0.6; s.ductLen = 0.25; s.inLevel = 0; s.mechLevel = 0;
-        s.mass = 80; s.vmax = 40; s.gears = 3; s.spread = 3.4; s.shiftTime = 0.15; s.grip = 0.70; s.squeal = 0; s.pedalTime = 0.10;
     });
 
     add("1.9 TDI", "1.9 L pump-injector diesel, clatter and early boost", [](EngineSpec& s) {
@@ -1698,18 +1817,18 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 0.72;                             // RWD, rear tires already cooked
     });
 
-    add("2 AM Fart Can Civic", "1.6 L SOHC, cat-delete, eBay 4-inch coffee can", [](EngineSpec& s) {
-        // Classic 1.6 L undersquare economy four with a cheap uneven manifold
-        s.cyl = layout(even(4), {0}, {0.45, 0.52, 0.48, 0.55});
-        s.litres = 1.6; s.boreStroke = 0.83; s.compression = 9.6; s.idle = 760; s.redline = 7200; s.inertia = 0.085;
-        s.evo = 122; s.evc = 380; s.ivo = 342; s.ivc = 598; s.burnVar = 0.06;
-        s.headerDia = 0.038;
-        // Long straight midpipe (no resonator) -> hollow tin-can muffler -> 4-inch megaphone tip
-        s.exhaust = {{2.2, 0.058, 12000, 0.985}, {0.42, 0.135, 9500, 0.98}, {0.18, 0.102, 14000, 0.99}};
-        s.steep = 1.45; s.exNoise = 1.35; s.crackle = 0.75;
-        s.inLevel = 0.55;                          // AutoZone cone filter sucking hot engine-bay air
-        s.mass = 1080; s.vmax = 195; s.gears = 5; s.spread = 3.5; s.shiftTime = 0.25;
-        s.grip = 0.60;                             // FWD on bald all-seasons
+    add("Civic Type R", "2.0 L VTEC turbo, 6-speed manual, stock exhaust with a valve", [](EngineSpec& s) {
+        // K20C1, 2026/27. Fires 1-3-4-2. The manifold is cast into the head, one turbo inlet for all four.
+        s.cyl = layout(even(4), {0}, {0.13, 0.10, 0.13, 0.10});
+        s.litres = 1.996; s.boreStroke = 1.001; s.compression = 9.8; s.idle = 780; s.redline = 7000; s.inertia = 0.12;
+        s.evo = 124; s.evc = 378; s.breath = 0.84; s.friction = 1.2; s.headerDia = 0.040;
+        s.burnDur = 95;                            // it fires late at this much boost, or it would knock
+        s.exhaust = {{0.12, 0.052, 3000, 0.84}, {2.1, 0.076, 6500, 0.97}, {0.42, 0.170, 2500, 0.93}, {0.38, 0.080, 7000, 0.97}};
+        s.valveRpm = 2800; s.steep = 0.95; s.crackle = 0.25; s.catalyst = 0.4;
+        s.blown = Blown::Turbo; s.boostBar = 1.74; s.spool = 0.75; s.bov = Valve::BlowOff; s.whistle = 1.0;
+        s.inLevel = 0.42; s.mechLevel = 0.20;
+        s.mass = 1430; s.vmax = 275; s.gears = 6; s.spread = 4.94; s.shiftTime = 0.20;
+        s.grip = 0.72;                             // front-wheel drive with a limited-slip differential
     });
 
     add("360 Challenge V8", "3.6 L race car, open muffler, 8500 rpm", [](EngineSpec& s) {
@@ -1726,6 +1845,32 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 1.10; s.pedalTime = 0.12;         // racing slicks
     });
 
+    add("F-16 Jet", "F110 fighter engine: hold full gas for the afterburner", [](EngineSpec& s) {
+        // Speeds, thrust and airflow: NASA TM 104326. Blade tones: measured in a recording of a test run.
+        s.kind = Kind::Jet; s.idle = 3300; s.redline = 8215;
+        s.jet.coreRpm = 14710; s.jet.coreIdle = 0.71; s.jet.thrust = 75.6; s.jet.burnerThrust = 129; s.jet.airflow = 122.5; s.jet.nozzle = 0.60;
+        s.jet.spool = 4.5; s.jet.starts = 9; s.jet.coast = 4;
+        // 32 and 46 blades in the first two stages, and the tones they make together.
+        s.jet.tones = {{32, 0, -3}, {64, -17, 0}, {96, -17, -6}, {128, -26, -14}, {46, -27, -12}, {92, -26, -16}, {138, -26, -18}, {14, -32, -12},
+                       {11, -26, -20}, {78, -29, -7}, {110, -27, -13}, {106, -27, -18}, {142, -31, -20}, {156, -30, -20}, {160, -28, -20}, {48, -32, -22}};
+        s.jet.toneLevel = 0.055; s.jet.blades = 32; s.jet.buzz = 0.10; s.jet.hiss = 0.030; s.jet.hissHz = 12000; s.jet.rumble = 0.030;
+        s.jet.howl = 0.05; s.jet.howlHz = 420; s.jet.howlRise = 0.75;
+        s.inLevel = 1; s.mechLevel = 1; s.airHz = 3000;
+        s.pedalTime = 0.5;
+    });
+
+    add("GE90 Turbofan", "Boeing 777 engine, 3.25 m fan, 514 kN", [](EngineSpec& s) {
+        // GE90-115B. Speeds and thrust: EASA type certificate. The blade tone and the rasp: measured in a recording of a takeoff.
+        s.kind = Kind::Jet; s.idle = 520; s.redline = 2355;
+        s.jet.coreRpm = 10300; s.jet.coreIdle = 0.60; s.jet.thrust = 514; s.jet.airflow = 1522; s.jet.nozzle = 1.3;
+        s.jet.spool = 7; s.jet.starts = 12; s.jet.coast = 9;
+        s.jet.tones = {{22, 0, 0}, {44, -6, -9}, {66, -12, -20}, {88, -17, -28}, {110, -22, -36}};
+        s.jet.toneLevel = 0.045; s.jet.blades = 22; s.jet.buzz = 0.45; s.jet.hiss = 0.035; s.jet.hissHz = 1800; s.jet.rumble = 0.035;
+        s.jet.coreBlades = 31; s.jet.whine = 0.012;                   // estimated: the number of blades is not published
+        s.jet.howl = 0.16; s.jet.howlHz = 72;
+        s.inLevel = 1; s.mechLevel = 1; s.airHz = 2200;
+        s.pedalTime = 0.8;
+    });
     return list;
 }
 
@@ -1747,7 +1892,7 @@ public:
         for (int i = 0; i < 4; ++i) { fdn[i].init(len[i] * RATE); fl[i] = len[i] * RATE; fdLp[i].set(2600, RATE); }
         ground[0].init(400); ground[1].init(400);
         for (int c = 0; c < 2; ++c) {
-            dcOut[c].set(30, RATE); boom[c].bandpass(95, 0.9, RATE); wall[c].lowpass(620, 0.6, RATE); exLp[c].lowpass(1500, 0.6, RATE);
+            lowCut[c].highpass(45, 0.7, RATE); boom[c].bandpass(95, 0.9, RATE); wall[c].lowpass(620, 0.6, RATE); exLp[c].lowpass(1500, 0.6, RATE);
         }
         inLp.lowpass(1500, 0.6, RATE); meLp.lowpass(1400, 0.6, RATE);
         // half-band low-pass that takes the 96 kHz simulation down to 48 kHz
@@ -1791,7 +1936,7 @@ public:
             for (int i = 0; i < 4; ++i) { f[i] = fdLp[i].lp(fdn[i].read(fl[i])) * 0.80; sum += f[i]; }
             for (int i = 0; i < 4; ++i) fdn[i].write((i & 1 ? R : L) * 0.5 + f[i] - 0.5 * sum);
             L += wet * (f[0] + f[2] - f[3]) * 1.4; R += wet * (f[1] + f[3] - f[2]) * 1.4;
-            L = dcOut[0].hp(L); R = dcOut[1].hp(R);
+            L = lowCut[0].run(L); R = lowCut[1].run(R);           // a recorder hardly picks up the notes below this
 
             // A recorder's level control: idle stays audible, full throttle does not clip.
             const double pk = 0.5 * (L * L + R * R);
@@ -1812,8 +1957,8 @@ private:
     int pos = 0;
     Delay fdn[4], ground[2];
     double fl[4]{};
-    OnePole fdLp[4], dcOut[2];
-    Biquad boom[2], wall[2], exLp[2], inLp, meLp;
+    OnePole fdLp[4];
+    Biquad lowCut[2], boom[2], wall[2], exLp[2], inLp, meLp;
     double env = 0.0, gain = 0.3;
     static double limit(double x) {                                           // clean to 0.6, then rounds off
         const double a = std::fabs(x);
@@ -1837,24 +1982,15 @@ public:
         double gas = 0, brk = 0;
         auto next = [&] { ++phase; tp = 0; };
         e.setClutch(0); e.setAutomatic(false); e.setStall(false);
-        if (s.propeller) {                                                       // aircraft run-up
+        if (s.isJet()) {                                                         // engine run-up
             switch (phase) {
-                case 0: gas = 0;                              if (tp > 5)  next(); break;
-                case 1: gas = 0.40 * smooth01(tp / 3);        if (tp > 5)  next(); break;
-                case 2: gas = 0.40 * (1 - tp);                if (tp > 3)  next(); break;
-                case 3: gas = smooth01(tp / 4);               if (tp > 10) next(); break;
-                case 4: gas = 0.55;                           if (tp > 4)  next(); break;
-                default: gas = 0;                             if (tp > 5) { phase = 0; tp = 0; } break;
+                case 0: if (!tm.running) tp = 0;              if (tp > 4)  next(); break;
+                case 1: gas = 0.45 * smooth01(tp / 3);        if (tp > 5)  next(); break;
+                case 2: gas = 0.45 + 0.55 * smooth01(tp / 2); if (tp > 14) next(); break;
+                case 3: gas = 0.55;                           if (tp > 5)  next(); break;
+                default: gas = 0;                             if (tp > 8) { phase = 1; tp = 0; } break;
             }
             e.setThrottle(gas); e.setBrake(0);
-            return;
-        }
-        if (s.flap) {                                                            // gas, seconds
-            static const double act[][2] = {{0, 1.6}, {0.7, 0.25}, {0, 1.1}, {1, 1.3}, {0, 1.4}, {0.45, 0.6}, {0, 0.35}, {0.5, 0.12}, {0, 0.16},
-                                            {0.5, 0.12}, {0, 0.16}, {0.6, 0.2}, {0, 1.6}, {1, 3.6}, {0, 1.0}, {0.4, 0.9}, {0, 1.5}};
-            const int steps = static_cast<int>(sizeof act / sizeof act[0]);
-            if (tp > act[phase % steps][1]) next();
-            e.setThrottle(act[phase % steps][0]); e.setBrake(0);
             return;
         }
         const bool canShift = !tm.shifting && tp > 0.35;
@@ -2461,7 +2597,7 @@ static int runInteractive() {
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
             else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
             else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
-            else if ((k == 'g' || k == 't') && specs[want].propeller) continue;     // no gearbox or wheels
+            else if ((k == 'g' || k == 't') && specs[want].isJet()) continue;       // no gearbox or wheels
             else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : usingPad ? "Manual gearbox: X/Z or RB/LB shift up/down" : "Manual gearbox: X/Z shift up/down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
             else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
@@ -2532,14 +2668,15 @@ static int runInteractive() {
         auto peak = [&](double v) { if (std::fabs(v) < 0.005) return std::string(5, ' '); std::snprintf(line, sizeof line, "%+5.2f", v); return std::string(line); };
         put("\x1b[38;5;214m" + peak(t.gMin) + " \x1b[38;5;33m" + peak(t.gMax) + "\x1b[0m");
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
-        std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
+        std::string g = t.gear == 0 ? "N" : std::to_string(t.gear);
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
         std::snprintf(line, sizeof line, "  gear \x1b[1m%-4s\x1b[0m  %3.0f km/h   %4.0f kW   %5.0f Nm   manifold %4.2f bar", g.c_str(), whole(t.kmh), whole(t.kw), whole(t.nm), t.map * 1.013);
+        if (s.isJet()) std::snprintf(line, sizeof line, "  fan \x1b[1m%3.0f%%\x1b[0m   core %5.0f rpm   thrust \x1b[1m%4.0f\x1b[0m kN", 100 * t.rpm / s.redline, t.core, t.thrust);
         put(line);
         std::snprintf(line, sizeof line, "  \x1b[38;5;245mgearbox\x1b[0m %s   \x1b[38;5;245mtraction\x1b[0m %s   \x1b[38;5;245mmic\x1b[0m %s   \x1b[38;5;245mvolume\x1b[0m %.0f%%",
-                      s.propeller ? "none" : (autoOn ? "auto-drive" : autoGear ? "automatic" : "manual"), traction ? "on" : "off", micName(studio.mic), studio.volume * 100);
+                      s.isJet() ? "none" : (autoOn ? "auto-drive" : autoGear ? "automatic" : "manual"), traction ? "on" : "off", micName(studio.mic), studio.volume * 100);
         put(line);
-        const char* doing = t.launch ? "\x1b[1;38;5;214mlaunch control: let go of the brake\x1b[0m"
+        const char* doing = t.burner > 0 ? "\x1b[1;38;5;214mafterburner\x1b[0m" : t.launch ? "\x1b[1;38;5;214mlaunch control: let go of the brake\x1b[0m"
                           : std::fabs(t.slip) > 0.3 && t.kmh > 1 ? (t.slip > 0 ? "\x1b[1;38;5;196mwheelspin\x1b[0m" : "\x1b[1;38;5;196mwheels locking\x1b[0m")
                           : t.traction ? "\x1b[38;5;214mtraction control\x1b[0m"
                           : t.clutchSlip ? "\x1b[38;5;245mclutch slipping\x1b[0m" : "";
@@ -2576,8 +2713,8 @@ static int selfTest(const std::vector<EngineSpec>& specs) {
         Engine e(s); Studio st; e.start();
         std::vector<float> buf(512 * 2);
         double idle = 0, top = 0, power = 0; int idleBlocks = 0; bool finite = true;
-        const int perSecond = RATE / 512;
-        for (int b = 0; b < 15 * perSecond; ++b) {
+        const int perSecond = RATE / 512, slow = s.isJet() ? 12 * perSecond : 0;       // a jet needs longer to start and to speed up
+        for (int b = -slow; b < 15 * perSecond + slow; ++b) {
             if (b == 11 * perSecond) e.setThrottle(1);
             st.render(e, buf.data(), 512);
             if (b >= 7 * perSecond && b < 11 * perSecond) { idle += e.rpm(); ++idleBlocks; }
@@ -2586,9 +2723,9 @@ static int selfTest(const std::vector<EngineSpec>& specs) {
             for (float x : buf) if (!std::isfinite(x) || std::fabs(x) > 1.0f) finite = false;
         }
         idle /= idleBlocks;
-        const double rms = std::sqrt(power / (4.0 * perSecond * 512 * 2));
+        const double rms = std::sqrt(power / ((4.0 * perSecond + slow) * 512 * 2));
         const bool ok = finite && std::fabs(idle - s.idle) < 0.12 * s.idle && rms > 0.03
-                        && top > s.redline * (s.propeller ? 0.80 : 0.95) && top < s.redline * 1.05;
+                        && top > s.redline * 0.95 && top < s.redline * 1.05;
         if (!ok) ++failed;
         std::printf("%-4s %-22s idle %5.0f (target %5.0f)   top %6.0f (redline %6.0f)   loudness %.2f\n",
                     ok ? "ok" : "FAIL", s.name.c_str(), idle, s.idle, top, s.redline, rms);
@@ -2675,12 +2812,14 @@ WEB(count) int webCount()              { return static_cast<int>(webSpecs.size()
 WEB(name)  const char* webName(int i)  { return webSpecs[i].name.c_str(); }
 WEB(blurb) const char* webBlurb(int i) { return webSpecs[i].blurb.c_str(); }
 
-// What the gauges go up to: redline, km/h (0 for an aircraft engine), boost in bar, turbo rpm, Nm, kW.
+// What the gauges go up to: redline, km/h, boost in bar, turbo rpm, Nm, kW.
+// For a jet engine: fan rpm, 0, 0, core rpm, kN, 0.
 WEB(limits) const double* webLimits(int i) {
     static double out[6];
     const EngineSpec& s = webSpecs[i]; const Engine e(s, Engine::Levels{1, 1, 1});
-    out[0] = s.redline; out[1] = s.propeller ? 0 : s.vmax; out[2] = s.boostBar; out[3] = s.blown == Blown::Turbo ? e.turboSpeed(1) * 60 : 0;
+    out[0] = s.redline; out[1] = s.vmax; out[2] = s.boostBar; out[3] = s.blown == Blown::Turbo ? e.turboSpeed(1) * 60 : 0;
     out[4] = e.ratedTorque(); out[5] = e.ratedTorque() * s.redline * PI / 30 / 1000;
+    if (s.isJet()) { out[1] = out[5] = 0; out[3] = s.jet.coreRpm; out[4] = std::max(s.jet.thrust, s.jet.burnerThrust); }
     return out;
 }
 
@@ -2726,7 +2865,8 @@ WEB(state) const double* webState() {
     out[10] = webEngine ? webEngine->turboSpeed() * 60 * std::min(1.0, t.rpm / 300) : 0;      // at rest when the engine is
     out[11] = t.nm; out[12] = t.kw;
     const bool slips = std::fabs(t.slip) > 0.3 && t.kmh > 1;
-    out[13] = slips ? (t.slip > 0 ? 1 : 2) : t.traction ? 3 : t.limiter ? 4 : 0;
+    out[13] = slips ? (t.slip > 0 ? 1 : 2) : t.traction ? 3 : t.limiter ? 4 : t.burner > 0 ? 5 : 0;
+    if (t.core > 0) { out[9] = out[12] = 0; out[10] = t.core; out[11] = t.thrust; }            // a jet engine
     return out;
 }
 #endif  // FIRING_ORDER_WEB

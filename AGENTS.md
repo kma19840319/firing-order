@@ -31,7 +31,7 @@ steps. The rest of this file still applies.
 
 New ideas go on the roadmap, not into the current branch. Bugs go in GitHub Issues.
 
-Commits and pull request titles look like `feat: add fart engine and g-meter`:
+Commits and pull request titles look like `feat: add the VQ35 Trumpet V6`:
 a type, then a short summary in lower case.
 
 ## Testing
