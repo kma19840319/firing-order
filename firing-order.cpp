@@ -1694,6 +1694,20 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 0.60;                             // FWD on bald all-seasons
     });
 
+    add("360 Challenge V8", "3.6 L race car, open muffler, 8500 rpm", [](EngineSpec& s) {
+        // Real bore, stroke and compression. Valve timing and headers are tuned to make the real power and torque.
+        s.cyl = layout(even(8), {0, 1}, {0.541, 0.545, 0.549, 0.539, 0.543, 0.551, 0.546, 0.540});
+        s.litres = 3.586; s.boreStroke = 1.076; s.compression = 11; s.idle = 1000; s.redline = 8500; s.inertia = 0.13;
+        s.breath = 1.6; s.evo = 126; s.evc = 387; s.ivo = 334; s.ivc = 590; s.friction = 0.75;
+        s.headerDia = 0.050;
+        s.exhaust = {{0.71, 0.058, 11000, 0.98}, {0.25, 0.105, 11000, 0.97}, {0.40, 0.062, 12000, 0.98}};
+        s.crossAfter = 1; s.crossMix = 0.4;        // both banks share the muffler
+        s.steep = 1.3; s.crackle = 0.5; s.catalyst = 0.05;
+        s.runnerLen = 0.355; s.plenum = 3.4; s.inLevel = 0.45; s.gearWhine = 0.3;
+        s.mass = 1170; s.vmax = 295; s.gears = 6; s.shiftTime = 0.15;
+        s.grip = 1.10; s.pedalTime = 0.12;         // racing slicks
+    });
+
     return list;
 }
 
