@@ -346,7 +346,7 @@ public:
         for (float& y : turn[2]) y = static_cast<float>((y - mean) / std::sqrt(power - mean * mean));
         for (Delay& d : air) d.init(200);
         drift.set(1.5); gust.set(2.5); gustFast.set(14); toneGust[0].set(5); toneGust[1].set(6); fire.set(170); fireHp.set(55); roar.set(110); roarHp.set(35);
-        hissLp.set(s.hissHz); hissHp.set(s.hissHz / 8); starterLp.set(9000); starterHp.set(2500); for (OnePole& f : far) f.set(e.airHz);
+        hissLp.set(s.hissHz); hissHp.set(s.hissHz / 8); starterLp.set(9000); starterHp.set(2500); for (OnePole& f : dull) f.set(e.airHz);
         fanOut.set(9000);
     }
 
@@ -403,7 +403,7 @@ public:
         for (int c = 0; c < 2; ++c) {
             double y = (0.75 * both + 0.66 * rng.bi()) * mixNow;
             y = hp[c].hp(lp[c].lp(y)); y = y + shockNow * shock[c].run(y);
-            y = far[c].lp(y) * slow;
+            y = dull[c].lp(y) * slow;
             // Strong waves are lopsided, and their peaks travel faster than the rest until they become shocks: the crackle.
             y += crackle * 0.07 * (y * y - jetNow * jetNow) / (jetNow + 1e-6);
             air[c].write(y);
@@ -435,7 +435,7 @@ private:
     double lit = 0, settled = 0, wait = 0, bang = 0, starterNow = 0;
     double fast = 0, toneNow = 0, buzzNow = 0, hissNow = 0, mixNow = 0, jetNow = 0, shockNow = 0, fireNow = 0, roarNow = 0, crackle = 0;
     int    stale = 0;
-    OnePole drift, gust, gustFast, toneGust[2], fire, fireHp, roar, roarHp, hissLp, hissHp, starterLp, starterHp, fanOut, lp[2], hp[2], far[2];
+    OnePole drift, gust, gustFast, toneGust[2], fire, fireHp, roar, roarHp, hissLp, hissHp, starterLp, starterHp, fanOut, lp[2], hp[2], dull[2];
     Biquad shock[2];
     Delay  air[2];
 
